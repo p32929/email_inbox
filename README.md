@@ -179,6 +179,7 @@ worker.js  fetch()           web page + JSON API, behind the startup password
 ## Limits
 
 - **Sending:** text only (no bold or colours), up to 99 people and 5 MB of files per mail, and no Forward. Brevo's free plan sends 300 mails a day, and Brevo refuses some file types, such as `.exe`. Files over about 1 MB use more than the free 10 ms, like very big received mail.
+- **Tracking:** Brevo adds a hidden tracking picture to every mail you send. It can be made anonymous in Brevo's settings, but not turned off.
 - **Drafts** stay in the browser you typed them in, without their files.
 - **Mail size:** up to 25 MiB per mail, which is Cloudflare's own limit. Attachments grow by about a third in a mail, so that is about 18 MB of files.
 - **Very big mails use more than the free 10 ms.** Cloudflare allows this now and then, not all the time. Normal mail uses far less than 1 ms. If many mails over about 5 MB arrive, some may be refused at first.
