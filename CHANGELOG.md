@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Setup is much shorter.** A Deploy to Cloudflare button asks for the password and does the rest. With commands it is two: `npx wrangler deploy` and `npx wrangler secret put STARTUP_PASSWORD`.
+- The Worker makes and updates its own database tables. Nobody runs `schema.sql` by hand any more.
+- `SEND_DOMAIN` is not needed any more: you can send from every domain your inbox has received mail for. If it is set, it still works as before.
+- `TIMEZONE` is gone: the page shows times in the time zone of your computer. The API no longer returns the ready-made texts `when`, `full` and `stamp`; use `received` and `date`.
+- The README is short; import, API, limits and how it works moved to `docs.md`.
 - The whole app is now one Cloudflare Worker with a D1 database. The Node.js server, the tunnel and the mail receiver on port 25 are gone, so nothing has to stay on.
 - The password is now the Worker secret `STARTUP_PASSWORD`. A new password signs everybody out.
 - The API no longer returns the raw mail inside `/api/message/<id>`; use `/original` or `/eml`.
@@ -15,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Sending**, through a free Brevo account: Compose, Reply and Reply all from any address on your domain, with Cc, Bcc and attachments. It is off until you set `BREVO_API_KEY` and `SEND_DOMAIN`. Run `schema.sql` again before you deploy.
+- **Sending**, through a free Brevo account: Compose, Reply and Reply all from any address on your domain, with Cc, Bcc and attachments. It is off until you set `BREVO_API_KEY`.
 - **Sent**: a copy of every mail you send.
 - Drafts are kept in the browser until the mail is sent.
 - `POST /api/send` and `GET /api/sent`.

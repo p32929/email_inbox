@@ -6,13 +6,21 @@
   if (!app) return; // the login page has no app
   var side = app.querySelector('.side'), listPane = app.querySelector('.list-pane'), readerPane = app.querySelector('.reader-pane');
   var state = { to: '', starred: false, all: false, sent: false, id: '' }; // what is on screen now
-  var domain = app.dataset.send || ''; // our mail domain; empty when sending is not set up
+  var canSend = 'send' in app.dataset; // false when sending is not set up
   var pages = 1, unready = false; // pages of 200 in the list; unready: some rows still wait for their preview
   var ibs = [], starredList = []; // addresses and starred messages, as last loaded
   var seq = 0; // each navigation takes a number; answers to older ones are dropped
   var STAR = 'M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2-4.6-4.4 6.3-.9z';
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  // Dates, in the time zone of this computer. The list shows 19:05 for today, "Dec 7" otherwise. The reader shows "Dec 7, 19:05"; the full date is the hover text.
+  function fmt(lang, o) { var f = new Intl.DateTimeFormat(lang, o); return function (t) { return f.format(t); }; }
+  var hm = fmt('en-GB', { hour: '2-digit', minute: '2-digit' }), md = fmt('en-US', { month: 'short', day: 'numeric' }), mdy = fmt('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), long = fmt('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  function when(d) { var t = new Date(d), now = new Date(); return t.toDateString() === now.toDateString() ? hm(t) : t.getFullYear() === now.getFullYear() ? md(t) : mdy(t); }
+  // The time the mail was sent (its Date header), else when it arrived.
+  function sentAt(m) { var t = new Date(m.date || NaN); return isNaN(t) ? new Date(m.received) : t; }
+  function full(m) { return long(sentAt(m)); }
+  function stamp(m) { var t = sentAt(m); return md(t) + ', ' + hm(t); }
   function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
   function ico(d, cls, fill) { return '<svg class="ico ' + (cls || '') + '" viewBox="0 0 24 24" fill="' + (fill || 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'; }
   var I = {
@@ -135,7 +143,7 @@
     var s = state;
     return '<ul class="uk-nav uk-nav-default"><li' + (s.starred ? ' class="uk-active"' : '') + '><a href="/?starred=1"' + (s.starred ? ' aria-current="page"' : '') + '>' + starIco(true) + '<span class="txt">Starred</span><span class="uk-badge uk-badge-secondary">' + starredList.length + '</span></a></li>' +
       '<li' + (s.all ? ' class="uk-active"' : '') + '><a href="/?all=1"' + (s.all ? ' aria-current="page"' : '') + '>' + I.mail + '<span class="txt">All mail</span><span class="uk-badge uk-badge-secondary">' + ibs.reduce(function (n, i) { return n + i.count; }, 0) + '</span></a></li>' +
-      (domain || s.sent ? '<li' + (s.sent ? ' class="uk-active"' : '') + '><a href="/?sent=1"' + (s.sent ? ' aria-current="page"' : '') + '>' + I.sent + '<span class="txt">Sent</span></a></li>' : '') + '</ul>' +
+      (canSend || s.sent ? '<li' + (s.sent ? ' class="uk-active"' : '') + '><a href="/?sent=1"' + (s.sent ? ' aria-current="page"' : '') + '>' + I.sent + '<span class="txt">Sent</span></a></li>' : '') + '</ul>' +
       '<div class="side-label">Addresses</div>' +
       (ibs.length ? '<ul class="uk-nav uk-nav-default">' + ibs.map(function (i) {
         var on = !s.starred && !s.all && !s.sent && i.to === s.to;
@@ -158,7 +166,7 @@
     var rows = items.map(function (m) {
       var cur = m.id === openId;
       return '<li class="mrow' + (cur ? ' current' : '') + '"><div class="mcol"><input class="uk-checkbox" type="checkbox" name="ids" value="' + esc(m.id) + '" aria-label="Select message">' + (m.sent ? '' : starBtn(m.id, m.starred)) + '</div>' +
-        '<a class="mlink" href="' + esc(here(m.id)) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.sent ? 'To: ' + m.to : m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(m.when) + '</time></span></div>' +
+        '<a class="mlink" href="' + esc(here(m.id)) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.sent ? 'To: ' + m.to : m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(when(m.received)) + '</time></span></div>' +
         '<div class="subj">' + esc(m.title || '(no subject)') + '</div><div class="prev">' + esc(m.preview) + '</div>' +
         (mixed ? '<div class="addr-line">' + (m.sent ? stateText(m) + esc(m.addr) : esc(m.to)) + '</div>' : '') + '</a></li>';
     }).join('');
@@ -202,7 +210,7 @@
       '<div class="reader-inner"><h1>' + esc(m.title || '(no subject)') + '</h1>' +
       '<div class="from"><span class="uk-avatar uk-avatar-rounded avatar" style="background:' + avatarBg(name) + '">' + esc(name.trim().charAt(0).toUpperCase() || '?') + '</span>' +
       '<div class="from-main"><div class="fline">' + (m.name ? '<span class="fname">' + esc(m.name) + '</span> <span class="fmeta">&lt;' + esc(m.addr) + '&gt;</span>' : '<span class="fname">' + esc(m.addr) + '</span>') + '</div><div class="fmeta">' + stateText(m) + 'to ' + esc(m.to) + (m.cc ? '<br>cc ' + esc(m.cc) : '') + (m.bcc ? '<br>bcc ' + esc(m.bcc) : '') + '</div></div>' +
-      '<time class="fdate" title="' + esc(m.full) + '">' + esc(m.stamp) + '</time></div>' +
+      '<time class="fdate" title="' + esc(full(m)) + '">' + esc(stamp(m)) + '</time></div>' +
       (m.unreadable ? '<div class="img-bar"><span>This mail could not be read properly. Its source is below; <a href="/api/message/' + esc(m.id) + '/original" target="_blank" rel="noopener">Show original</a> has all of it.</span></div>' : '') + imgs + frame + attachHtml(m.attachments) + '</div></article>';
   }
 
@@ -326,17 +334,17 @@
     try { old = JSON.parse(store(key)); } catch (e) {} // no draft
     if (old && old.id) d = old;
     else {
-      var on = '@' + domain, mine = r ? r.from : state.to.slice(-on.length) === on ? state.to : '';
+      var mine = r ? r.from : state.to;
       d = { from: mine || store('inbox-from'), name: store('inbox-name'), to: r ? (mode === 'all' ? r.all : r.to) : '', cc: mode === 'all' ? r.cc : '', bcc: '', subject: r ? r.subject : '',
-        text: r ? '\n\nOn ' + m.full + ', ' + (m.name ? m.name + ' <' + m.addr + '>' : m.addr) + ' wrote:\n' + m.body.slice(0, 100000).replace(/^/gm, '> ') : '', reply: r ? m.id : '' };
+        text: r ? '\n\nOn ' + full(m) + ', ' + (m.name ? m.name + ' <' + m.addr + '>' : m.addr) + ' wrote:\n' + m.body.slice(0, 100000).replace(/^/gm, '> ') : '', reply: r ? m.id : '' };
       newId();
     }
     d.key = key; d.files = [];
     FIELDS.forEach(function (k) { form.elements[k].value = d[k] || ''; });
     showCopies(!!(d.cc || d.bcc));
     part('compose-head').querySelector('h2').textContent = r ? (mode === 'all' ? 'Reply all' : 'Reply') : 'New message';
-    document.getElementById('c-known').innerHTML = ibs.filter(function (i) { return i.to.slice(-domain.length - 1) === '@' + domain; }).map(function (i) { return '<option value="' + esc(i.to) + '">'; }).join('');
-    form.elements.from.placeholder = 'anything@' + domain;
+    document.getElementById('c-known').innerHTML = ibs.map(function (i) { return '<option value="' + esc(i.to) + '">'; }).join('');
+    form.elements.from.placeholder = 'anything@' + (ibs.length ? ibs[0].to : 'yourdomain.com').split('@').pop();
     setAgain(!!d.again); drawFiles();
     note(!old ? '' : (d.again ? 'This mail may have been sent. Look in Sent, or in the log in Brevo, before you send it again.' : 'Your draft is back.') + (d.had ? ' Files are not kept in a draft: attach them again.' : ''));
     document.getElementById('menu').checked = false;
