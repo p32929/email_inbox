@@ -1,8 +1,8 @@
 // email_inbox: an inbox for every address on your domain, as one Cloudflare Worker. No npm packages.
-// email() saves each mail in D1. fetch() serves the web page and the JSON API. Database: schema.sql. Browser script: app.js.
+// email() saves each mail in D1. fetch() serves the web page and the JSON API, and sends mail through Brevo. Database: schema.sql. Browser script: app.js.
 import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import APP_JS from './app.js';
 
 const DB = env.DB, TZ = env.TIMEZONE || 'UTC', DAY30 = 30 * 86400;
@@ -22,7 +22,8 @@ const hex = s => /^[0-9a-f]+$/.test(s);
 const retry = async f => { for (let i = 1; ; i++) try { return await f(); } catch (e) { if (i === 3) throw e; await new Promise(r => setTimeout(r, 200 * i)); } };
 // m: { id, received, from, to, headerFrom, subject, date, starred }. Throws if the mail is not safely stored.
 // The message row is written last, in one transaction with the last piece, so a half-saved mail is never listed.
-async function save(m, stream) {
+// last: the statement to run there instead, for a mail that is not a received one.
+async function save(m, stream, last) {
   let buf = Buffer.allocUnsafe(CHUNK), len = 0, n = 0, start = 0;
   const piece = end => sql('INSERT OR REPLACE INTO chunks VALUES (?,?,?,?)', m.id, n, start, buf.toString('latin1', 0, end).replaceAll('\0', '\u0100')); // SQLite text functions stop at a zero byte; latin1 decoding turns U+0100 back into 0
   const flush = async () => {
@@ -45,7 +46,7 @@ async function save(m, stream) {
   }
   const cut = s => String(s || '').slice(0, 2000);
   await retry(() => DB.batch([piece(len),
-    sql(`INSERT INTO messages (id, received, addr, sender, header_from, subject, date, size, starred) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO NOTHING`,
+    last || sql(`INSERT INTO messages (id, received, addr, sender, header_from, subject, date, size, starred) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO NOTHING`,
       m.id, m.received, m.to, cut(m.from), cut(m.headerFrom), cut(m.subject), cut(m.date), start + len, m.starred ? 1 : 0),
     sql('DELETE FROM saving WHERE id = ?', m.id)]));
 }
@@ -274,23 +275,25 @@ const broken = m => ({ ...basics(m), text: { s: 0, e: Math.min(m.size, SMALL), e
 
 // Fill in meta for mails that have none yet, a few per request to stay inside the CPU limit; app.js asks again for the rest.
 // `tries` is counted before parsing. A mail that was tried before is done alone, and after 3 tries (a crash, or the CPU limit) it counts as broken.
-async function ready(list) {
+async function ready(list, table) {
   let todo = list.filter(m => !m.meta);
   const again = todo.find(m => m.tries > 0);
   todo = again ? [again] : todo.slice(0, 8);
   if (todo.length) {
-    await sql('UPDATE messages SET tries = tries + 1 WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(todo.map(m => m.id))).run();
+    await sql(`UPDATE ${table} SET tries = tries + 1 WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(todo.map(m => m.id))).run();
     await DB.batch(await Promise.all(todo.map(async m => {
       try { if (m.tries < 3) m.meta = await parseMail(m); } catch (e) { console.error('parse failed', m.id, e); }
-      if (m.meta) return sql('UPDATE messages SET meta = ? WHERE id = ?', JSON.stringify(m.meta), m.id);
+      if (m.meta) return sql(`UPDATE ${table} SET meta = ? WHERE id = ?`, JSON.stringify(m.meta), m.id);
       m.meta = broken(m); // kept only after the last try: the database may just have been busy
-      return sql('UPDATE messages SET meta = ? WHERE id = ? AND meta IS NULL AND tries > 2', JSON.stringify(m.meta), m.id);
+      return sql(`UPDATE ${table} SET meta = ? WHERE id = ? AND meta IS NULL AND tries > 2`, JSON.stringify(m.meta), m.id);
     })));
   }
   return list;
 }
 const COLS = 'id, received, sender AS "from", addr AS "to", header_from, subject, date, size, starred, tries, meta';
-const load = async (where, ...v) => ready((await rows(`SELECT ${COLS} FROM messages ${where}`, ...v)).map(m => ({ ...m, starred: !!m.starred, meta: m.meta && JSON.parse(m.meta) })));
+const loadFrom = async (table, where, ...v) => ready((await rows(`SELECT ${COLS}${table === 'sent' ? ', state' : ''} FROM ${table} ${where}`, ...v)).map(m => ({ ...m, starred: !!m.starred, meta: m.meta && JSON.parse(m.meta) })), table);
+const load = (where, ...v) => loadFrom('messages', where, ...v);
+const tableOf = id => (id.length === 32 ? 'sent' : 'messages'); // the ids of sent mail are longer
 
 // The attachments a reader shows: every part that is not the mail body, minus pictures the HTML already shows.
 const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => ({ n: a.n, name: a.name, type: a.type, size: a.size, sizeText: sizeText(a.size), image: a.image,
@@ -298,7 +301,8 @@ const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => 
   thumb: a.image ? `/api/message/${m.id}/attachment/${a.n}?inline=1` : '' }));
 // Everything a list row shows, ready to print, so the page script never parses mail itself.
 const card = m => { const b = m.meta || basics(m); return { id: m.id, received: m.received, from: m.from, to: m.to, subject: m.subject, date: b.date, raw_size: m.size, starred: m.starred,
-  name: b.name, addr: b.addr, title: b.title, preview: b.preview, when: when(m.received), clips: attachmentsOf(m).length, ready: !!m.meta }; };
+  name: b.name, addr: b.addr, title: b.title, preview: b.preview, when: when(m.received), clips: attachmentsOf(m).length, ready: !!m.meta,
+  ...(m.state && { sent: true, state: m.state === 'sending' && m.received < cutOff() ? 'unsure' : m.state }) }; };
 
 // Dates. The list shows 19:05 for today, "Dec 7" otherwise. The reader shows "Dec 7, 19:05"; the full date is the hover text.
 const fmt = (lang, o) => { const f = new Intl.DateTimeFormat(lang, { timeZone: TZ, ...o }); return t => f.format(t); };
@@ -307,6 +311,155 @@ const md = fmt('en-US', { month: 'short', day: 'numeric' }), mdy = fmt('en-US', 
 const when = d => { const t = new Date(d), now = new Date(); return day(t) === day(now) ? hm(t) : year(t) === year(now) ? md(t) : mdy(t); };
 // The time the mail was sent (its Date header), else when it arrived.
 const sentAt = m => new Date(isNaN(new Date(m.meta.date || NaN)) ? m.received : m.meta.date);
+
+// ---- Sending mail, through Brevo. Off until the secrets BREVO_API_KEY and SEND_DOMAIN are both set.
+const BREVO_KEY = (env.BREVO_API_KEY || '').trim(), DOMAIN = (env.SEND_DOMAIN || '').trim().toLowerCase().replace(/^@/, ''), CAN_SEND = !!(BREVO_KEY && DOMAIN);
+const FILES_MAX = 5 * 1024 * 1024; // all files of one mail. Brevo takes 20 MB, but encoding that much costs far more than the free plan's 10 ms
+const TEXT_MAX = 500000, PEOPLE_MAX = 99; // 99 is Brevo's limit
+const cutOff = () => new Date(Date.now() - 120000).toISOString(); // "sending" for longer than this: the Worker was cut off, so nobody knows
+const EMAIL = /^(?=.{3,254}$)[\w.!#$%&'*+/=?^`{|}~-]{1,64}@(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d][a-z\d-]{0,61}[a-z\d]$/i;
+const CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/; // line breaks and the like, which could add a header
+const ours = a => a.toLowerCase().endsWith('@' + DOMAIN);
+
+// 'Ann <a@x.test>, "Doe, Bob" <b@x.test>' -> [{ name, addr }], and back.
+const people = s => (unfold(String(s || '')).slice(0, 20000).match(/(?:"(?:[^"\\]|\\.)*"|<[^<>]*>|[^,;"<])+/g) || []).filter(x => x.trim())
+  .map(x => sender(x.trim())).map(x => ({ name: x.name.replace(/\\(.)/g, '$1'), addr: x.addr.trim() }));
+const person = ({ name, addr }, enc = n => n) => (!name ? addr : `${/^[\w .'-]*$/.test(name) ? name : /[^\x20-\x7e]/.test(name) && enc(name) !== name ? enc(name) : `"${name.replace(/["\\]/g, '\\$&')}"`} <${addr}>`);
+const uniq = list => [...new Map(list.map(x => [x.addr.toLowerCase(), x]).reverse()).values()].reverse(); // the first of each address stays
+
+const headersOf = async (id, size) => headers(splitHead(await slice(id, 0, Math.min(size, 4 * SMALL))).head);
+// What Reply and Reply all fill in. Every address on our domain is the owner, so Reply all leaves those out.
+function replyTo(m, h) {
+  const good = v => uniq(people(v).filter(x => EMAIL.test(x.addr) && !CONTROL.test(x.name))), b = m.meta;
+  let to = good(h['reply-to']);
+  if (!to.length) to = [{ name: b.name, addr: b.addr }].filter(x => EMAIL.test(x.addr));
+  const all = uniq([...to, ...good(h.to).filter(x => !ours(x.addr))]), has = new Set(all.map(x => x.addr.toLowerCase()));
+  const cc = good(h.cc).filter(x => !ours(x.addr) && !has.has(x.addr.toLowerCase())), text = l => l.map(x => person(x)).join(', ');
+  return { from: ours(m.to) ? m.to : '', to: text(to), all: text(all), cc: text(cc), more: all.length + cc.length > to.length, subject: /^\s*re\s*:/i.test(b.title) ? b.title : ('Re: ' + b.title).trim() };
+}
+// In-Reply-To and References, so the answer lands in the same thread. Taken from the stored mail, never from the page. {} if that mail is gone.
+async function thread(id) {
+  const [m] = hex(id) ? await rows('SELECT size FROM messages WHERE id = ?', id) : [];
+  if (!m) return {};
+  const h = await headersOf(id, m.size), ids = v => (v || '').match(/<[!-;=?-~]{1,250}>/g) || [], [parent] = ids(h['message-id']);
+  if (!parent) return {};
+  const refs = [...new Set([...(ids(h.references).length ? ids(h.references) : ids(h['in-reply-to']).slice(0, 1)), parent])];
+  while (refs.join(' ').length > 900) refs.splice(refs.length > 2 ? 1 : 0, 1); // keep the first and the newest; a header line holds 998 characters
+  return { 'In-Reply-To': parent, References: refs.join(' ') };
+}
+
+// Check what was typed, and turn it into the mail for Brevo and the copy we keep.
+async function compose(j) {
+  const str = (k, label) => {
+    const v = Array.isArray(j[k]) ? j[k].join(',') : j[k] ?? '';
+    if (typeof v !== 'string') throw new Bad(400, `${label} must be text.`);
+    if (CONTROL.test(v)) throw new Bad(400, `${label} cannot contain line breaks.`);
+    return v.trim();
+  };
+  const list = (k, label) => uniq(people(str(k, label)).map(x => {
+    if (!EMAIL.test(x.addr)) throw new Bad(400, `${label}: "${x.addr.slice(0, 100)}" is not an email address.`);
+    if (CONTROL.test(x.name)) throw new Bad(400, `${label} cannot contain line breaks.`);
+    return { addr: x.addr, name: Array.from(x.name).slice(0, 70).join('') }; // Brevo takes 70 characters
+  }));
+  const from = list('from', 'From'), to = list('to', 'To'), cc = list('cc', 'Cc'), bcc = list('bcc', 'Bcc'), subject = str('subject', 'Subject'), name = str('name', 'Your name');
+  if (from.length !== 1) throw new Bad(400, 'From: write one address.');
+  if (!ours(from[0].addr)) throw new Bad(403, `From must be an address on ${DOMAIN}.`);
+  if (name) from[0].name = Array.from(name).slice(0, 70).join('');
+  if (!to.length) throw new Bad(400, 'To: write at least one address.');
+  if (to.length + cc.length + bcc.length > PEOPLE_MAX) throw new Bad(400, `At most ${PEOPLE_MAX} people per mail.`);
+  if (!subject) throw new Bad(400, 'Write a subject.');
+  if (subject.length > 500) throw new Bad(400, 'The subject is too long (500 characters at most).');
+  if (typeof (j.text ?? '') !== 'string') throw new Bad(400, 'text must be text.');
+  const text = (j.text ?? '').replace(/\r\n?/g, '\n');
+  if (text.length > TEXT_MAX) throw new Bad(413, `The message is too long (${TEXT_MAX} characters at most).`);
+  if (!Array.isArray(j.attachments ?? [])) throw new Bad(400, 'attachments must be a list.');
+  let total = 0;
+  const files = (j.attachments ?? []).map(a => {
+    const file = String(a?.name || '').replace(new RegExp(CONTROL, 'g'), '_').replace(/[\\/]/g, '_').trim().slice(-200), c = a?.content;
+    if (!file) throw new Bad(400, 'Every file needs a name.');
+    if (typeof c !== 'string' || !c || c.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(c)) throw new Bad(400, `${file}: the file is empty or not base64.`);
+    total += c.length / 4 * 3;
+    return { name: file, content: c };
+  });
+  if (total > FILES_MAX + 2 * files.length) throw new Bad(413, `The files are too big: ${sizeText(FILES_MAX)} together at most.`);
+  if (!text.trim() && !files.length) throw new Bad(400, 'Write a message.');
+  const reply = typeof j.reply === 'string' ? j.reply : '', refs = reply ? await thread(reply) : {};
+
+  // Brevo fills in {{...}} and {%...%} as template codes, also in quoted mail. An invisible character between the two signs keeps them as text.
+  const plain = s => s.replace(/\{(?=[{%#])/g, '{\u200b');
+  // Brevo garbles names that mix other alphabets with marks like a comma.
+  const box = x => ({ email: x.addr, ...(x.name && { name: plain(/[^\x20-\x7e]/.test(x.name) ? x.name.replace(/[,;:<>()[\]"\\@]+/g, ' ').trim() || x.addr : x.name) }) });
+  const htmlBody = esc(text).replaceAll('{', '&#123;').replace(/ {2}/g, ' &nbsp;').replaceAll('\n', '<br>\n');
+  const body = { sender: box(from[0]), to: to.map(box), ...(cc.length && { cc: cc.map(box) }), ...(bcc.length && { bcc: bcc.map(box) }), subject: plain(subject),
+    htmlContent: `<html><body><div>${htmlBody}</div></body></html>`, textContent: plain(text) || ' ', ...(files.length && { attachment: files }), headers: refs };
+
+  const enc = s => (/^[\x20-\x7e]*$/.test(s) && !s.includes('=?') ? s : s.match(/.{1,10}/gsu).map(w => `=?UTF-8?B?${Buffer.from(w).toString('base64')}?=`).join('\r\n '));
+  const lines = s => { const o = []; for (let i = 0; i < s.length; i += 988) o.push(s.slice(i, i + 988)); return o.join('\r\n'); }; // the longest line mail allows: quicker than the usual 76
+  const all = l => l.map(x => person(x, enc)).join(',\r\n '), mark = 'b' + crypto.randomBytes(16).toString('hex'), date = new Date().toUTCString();
+  const head = [`From: ${all(from)}`, `To: ${all(to)}`, cc.length && `Cc: ${all(cc)}`, bcc.length && `Bcc: ${all(bcc)}`, `Subject: ${enc(subject)}`, `Date: ${date}`,
+    ...Object.entries(refs).map(([k, v]) => `${k}: ${v}`), 'MIME-Version: 1.0'].filter(Boolean).join('\r\n');
+  const part = `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${lines(Buffer.from(text).toString('base64'))}\r\n`;
+  const raw = Buffer.from(!files.length ? `${head}\r\n${part}` : `${head}\r\nContent-Type: multipart/mixed; boundary="${mark}"\r\n\r\n--${mark}\r\n${part}` + files.map(f =>
+    `--${mark}\r\nContent-Type: ${TYPES[(/\.(\w+)$/.exec(f.name) || [])[1]?.toLowerCase()] || 'application/octet-stream'}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${disposition('attachment', f.name)}\r\n\r\n${lines(f.content)}\r\n`).join('') + `--${mark}--\r\n`, 'latin1');
+  // Two requests are the same mail when this is the same.
+  const hash = sha(JSON.stringify([from, to, cc, bcc, subject, text, reply, files.map(f => [f.name, sha(f.content).toString('hex')])])).toString('hex');
+  return { body, raw, hash, from: from[0], to: to.map(x => x.addr).join(', '), subject, date };
+}
+const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv', zip: 'application/zip' };
+
+// { id, from, name, to, cc, bcc, subject, text, attachments: [{ name, content }], reply, again }
+// id is chosen by the page, once per mail: the same id never sends twice, however often it comes in.
+async function sendMail(req, q, url) {
+  if (!CAN_SEND) throw new Bad(503, 'Sending is not set up. It needs the secrets BREVO_API_KEY and SEND_DOMAIN.');
+  const j = await jsonBody(req, 12 * 1024 * 1024), id = j.id === undefined ? crypto.randomBytes(16).toString('hex') : String(j.id).replaceAll('-', '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Bad(400, 'id must be a UUID.');
+  const job = deliver(id, await compose(j), j.again === true, url);
+  waitUntil(job.catch(() => {})); // finish and note the result, also when the page is closed meanwhile
+  return job;
+}
+const UNSURE = 'It may have been sent. Look in the log in Brevo, or ask the other side, before you send it again.';
+async function deliver(id, m, again, url) {
+  const now = new Date().toISOString(), state = s => retry(() => sql('UPDATE sent SET state = ? WHERE id = ?', s, id).run()).catch(e => console.error('state not saved', id, s, e));
+  const drop = () => retry(() => sql('DELETE FROM sent WHERE id = ?', id).run()).catch(e => console.error('not dropped', id, e));
+  // The row is the lock: only the request that adds it may send. A row with no mail in it (size 0) never got as far as sending.
+  const [, added] = await DB.batch([sql('DELETE FROM sent WHERE id = ? AND size = 0 AND received < ?', id, cutOff()),
+    sql(`INSERT INTO sent (id, received, addr, sender, header_from, subject, date, hash, key) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO NOTHING RETURNING key`,
+      id, now, m.to, m.from.addr, person(m.from), m.subject, m.date, m.hash, crypto.randomUUID())]);
+  let [row] = added.results;
+  const first = !!row;
+  if (first) {
+    // Kept before it is sent, so nothing goes out that is not in Sent.
+    try { await save({ id }, [m.raw], sql('UPDATE sent SET size = ? WHERE id = ?', m.raw.length, id)); }
+    catch (e) { console.error('not stored', id, e); await drop(); throw new Bad(500, 'The mail could not be saved, so it was not sent. Please try again.'); }
+  } else {
+    const [old] = await rows('SELECT state, hash, received FROM sent WHERE id = ?', id);
+    if (old && old.hash !== m.hash) throw new Bad(409, `An earlier version of this mail ${old.state === 'sent' ? 'was already sent' : 'may have been sent'}. This version was not sent.`, { changed: true });
+    if (old?.state === 'sent') return { ok: true, id, already: true };
+    if (again) [row] = await rows(`UPDATE sent SET state = 'sending', received = ? WHERE id = ? AND size > 0 AND (state = 'unsure' OR received < ?) RETURNING key`, now, id, cutOff());
+    if (!row) throw new Bad(409, old && (old.state === 'unsure' || old.received < cutOff()) ? 'There was no clear answer the first time. ' + UNSURE : 'This mail is being sent right now. Look in Sent in a minute.', { unsure: true });
+  }
+  // Another address only for tests on this computer: both the setting and the page itself must be local.
+  const local = url.hostname === '127.0.0.1' && /^http:\/\/127\.0\.0\.1:\d+$/.test(env.BREVO_TEST_URL || '');
+  let r, b;
+  try {
+    r = await fetch((local ? env.BREVO_TEST_URL : 'https://api.brevo.com') + '/v3/smtp/email', { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20000),
+      headers: { 'api-key': BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ ...m.body, headers: { ...m.body.headers, idempotencyKey: row.key } }) }); // Brevo refuses the same key for 30 minutes, so "Send again" is safe too
+    b = await r.json().catch(() => null);
+  } catch (e) { console.error('no answer from Brevo', id, e.name); }
+  if (r?.ok) { await state('sent'); return { ok: true, id, messageId: b?.messageId }; }
+  const code = String(b?.code || ''), said = b?.message ? ` Brevo said: "${String(b.message).slice(0, 300)}"` : '';
+  if (/^duplicate_/.test(code)) { await state('unsure'); throw new Bad(409, 'Brevo already got this mail before, so it was not sent a second time. Look in the log in Brevo to see if it arrived.', { unsure: true }); }
+  if (r?.status >= 400 && r.status < 500 && r.status !== 408) { // a clear no
+    const why = code === 'not_enough_credits' || r.status === 402 ? 'Your Brevo sending allowance is used up.' : r.status === 401 || r.status === 403 ? 'Brevo did not accept the API key, or it blocks this server\'s IP address.'
+      : r.status === 429 ? 'Brevo got too many requests. Wait a little and try again.' : 'Brevo refused the mail.';
+    if (first) { await drop(); throw new Bad(422, `Not sent. ${why}${said}`); }
+    await state('unsure'); // this try failed, but an earlier one may have worked
+    throw new Bad(422, `Not sent this time. ${why}${said} The first try may still have been sent.`, { unsure: true });
+  }
+  await state('unsure');
+  throw new Bad(409, `Brevo gave no clear answer.${said} ${UNSURE}`, { unsure: true });
+}
 
 // ---- Pages.
 // Franken UI 2.1 wraps all its CSS in @layer, which browsers older than ~2022 ignore (the page then looks unstyled).
@@ -441,6 +594,35 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .row-right{display:flex;align-items:center;gap:6px;flex:none}
 .clip{display:inline-flex;align-items:center;gap:2px;font-size:12px;color:hsl(var(--muted-foreground))}
 .clip .ico{width:14px;height:14px}
+.side>.compose-btn{margin:0 0 12px;flex:none}
+.state{flex:none;font-size:12px;font-weight:600;color:hsl(var(--destructive))}
+html.dark .state{color:#fca5a5}
+.compose{width:680px;max-width:100vw;height:fit-content;max-height:92dvh;margin:auto;padding:0;border:1px solid hsl(var(--border));border-radius:14px;overflow:hidden;background:hsl(var(--card));color:hsl(var(--card-foreground));box-shadow:0 24px 64px rgb(0 0 0 / .3)}
+.compose::backdrop{background:rgb(0 0 0 / .45)}
+.compose form{display:flex;flex-direction:column;max-height:92dvh;margin:0}
+.compose-head{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 16px;border-bottom:1px solid hsl(var(--border))}
+.compose-head h2{margin:0;font-size:16px;font-weight:650}
+.compose-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px 16px}
+.cf{display:flex;align-items:center;gap:8px}
+.cf[hidden],.c-note[hidden]{display:none}
+.cf label{width:76px;flex:none;font-size:13px;color:hsl(var(--muted-foreground))}
+.cf input{flex:1;min-width:0}
+.compose textarea{flex:1 0 auto;min-height:220px;resize:vertical;line-height:1.6}
+.c-note{margin:0;padding:10px 12px;font-size:14px;overflow-wrap:anywhere}
+.c-files{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;font-size:13px}
+.c-files li{display:flex;align-items:center;gap:8px;padding-left:10px;border-radius:8px;background:hsl(var(--muted))}
+.c-files .att-name{flex:1;max-width:none;min-width:0}
+.compose-foot{display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid hsl(var(--border))}
+.compose-foot .sp{flex:1}
+.c-attach{position:relative;cursor:pointer}
+.c-attach input{position:absolute;inset:0;opacity:0;width:100%;font-size:0;cursor:pointer}
+.c-attach:focus-within{outline:2px solid hsl(var(--ring));outline-offset:2px}
+@media (max-width:1023px){.reply-btn span{display:none}}
+@media (max-width:639px){
+.compose{width:100vw;height:100dvh;max-height:none;border:0;border-radius:0}
+.compose form{height:100%;max-height:none}
+.compose input,.compose textarea{font-size:16px}
+}
 @media (min-width:1024px){
 .app{grid-template-columns:248px minmax(300px,380px) minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .topbar,.scrim,.close-btn,.reader-back{display:none}
@@ -457,6 +639,7 @@ const I = {
   mail: ico('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
   menu: ico('<path d="M4 6h16M4 12h16M4 18h16"/>'),
   x: ico('<path d="M18 6 6 18M6 6l12 12"/>'),
+  pen: ico('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   out: ico('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'),
   sun: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 'i-sun'),
   moon: ico('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>', 'i-moon'),
@@ -482,14 +665,28 @@ const SETUP = `<main class="center"><div class="login-top">${THEME_BTN}</div><di
 <h1 class="login-title">Set STARTUP_PASSWORD</h1><p class="m-0 mt-4">This inbox is locked until it has a password. New mail is still being saved.</p>
 <p class="m-0 mt-4">In the project folder, run this and type the password you want:</p>
 <p class="m-0 mt-2"><code>npx wrangler secret put STARTUP_PASSWORD</code></p><p class="uk-text-meta m-0 mt-4">Then reload this page.</p></div></main>`;
+// The window to write a mail in; app.js opens and fills it.
+const field = (name, label, attrs = '', more = '') => `<div class="cf"${/^b?cc$/.test(name) ? ' hidden' : ''}><label for="c-${name}">${label}</label><input class="uk-input" id="c-${name}" name="${name}" autocomplete="off" ${attrs}>${more}</div>`;
+const COMPOSE = `<dialog class="compose" aria-labelledby="c-title"><form method="dialog" novalidate>
+<div class="compose-head"><h2 id="c-title">New message</h2><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon c-close" aria-label="Close and keep the draft" title="Close and keep the draft">${I.x}</button></div>
+<div class="compose-body"><div class="uk-alert c-note" tabindex="-1" hidden></div>
+${field('from', 'From', 'list="c-known" inputmode="email" autocapitalize="off" spellcheck="false" required')}<datalist id="c-known"></datalist>
+${field('name', 'Your name', 'placeholder="Optional" maxlength="70"')}
+${field('to', 'To', 'inputmode="email" autocapitalize="off" spellcheck="false" required', '<button type="button" class="uk-btn uk-btn-ghost uk-btn-sm c-more">Cc, Bcc</button>')}
+${field('cc', 'Cc', 'inputmode="email" autocapitalize="off" spellcheck="false"')}${field('bcc', 'Bcc', 'inputmode="email" autocapitalize="off" spellcheck="false"')}
+${field('subject', 'Subject', 'maxlength="500" required')}
+<textarea class="uk-textarea" name="text" aria-label="Message" rows="12"></textarea><ul class="c-files"></ul></div>
+<div class="compose-foot"><button type="submit" class="uk-btn uk-btn-primary c-send">Send</button>
+<label class="uk-btn uk-btn-secondary c-attach">Attach files<input type="file" multiple></label><span class="sp"></span>
+<button type="button" class="uk-btn uk-btn-ghost c-discard">Discard</button></div></form></dialog>`;
 // The app page is empty; app.js fills it from the JSON API.
 const APP = `<input id="menu" class="menu-check" type="checkbox"><label for="menu" class="scrim"></label>
-<div class="app loading">
-<div class="topbar"><label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu">${I.menu}</label><span class="title">Inbox</span>${THEME_BTN}</div>
+<div class="app loading"${CAN_SEND ? ` data-send="${esc(DOMAIN)}"` : ''}>
+<div class="topbar"><label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu">${I.menu}</label><span class="title">Inbox</span>${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon compose-btn" aria-label="Compose" title="Compose">${I.pen}</button>` : ''}${THEME_BTN}</div>
 <aside class="side">
 <div class="brand"><span class="logo">${I.mail}</span><span>Inbox</span><span class="sp"></span>${THEME_BTN}<label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon close-btn" aria-label="Close menu">${I.x}</label></div>
-<div class="side-nav"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span>Log out</span></a></aside>
-<section class="list-pane"><noscript><div class="empty">Please turn on JavaScript to read your mail.</div></noscript></section><section class="reader-pane"></section></div>`;
+${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn">${I.pen}<span>Compose</span></button>` : ''}<div class="side-nav"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span>Log out</span></a></aside>
+<section class="list-pane"><noscript><div class="empty">Please turn on JavaScript to read your mail.</div></noscript></section><section class="reader-pane"></section></div>${CAN_SEND ? COMPOSE : ''}`;
 
 // ---- Sign-in. The cookie is signed with a random key from D1 plus the password, so a new password signs everyone out.
 let cookieKey;
@@ -519,19 +716,20 @@ async function login(req) {
 }
 
 // ---- JSON API (login cookie or API key).
-class Bad extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+class Bad extends Error { constructor(code, msg, more) { super(msg); this.code = code; this.more = more; } } // more: extra fields for the answer
 async function readBody(req, max) { // stops early past max
   const parts = []; let n = 0;
   for await (const c of req.body || []) { n += c.length; if (n > max) throw new Bad(413, 'too big'); parts.push(c); }
   return Buffer.concat(parts).toString('utf8');
 }
-async function jsonBody(req) {
-  let j; const t = await readBody(req, 64 * 1024);
+async function jsonBody(req, max = 64 * 1024) {
+  let j; const t = await readBody(req, max);
   try { j = JSON.parse(t); } catch { throw new Bad(400, 'bad json'); }
   if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Bad(400, 'body must be an object');
   return j;
 }
 const API_POST = {
+  '/api/send': sendMail,
   '/api/star': async req => {
     const j = await jsonBody(req), id = String(j.id || '');
     if (!hex(id) || typeof j.starred !== 'boolean') throw new Bad(400, 'need id and starred (true or false)');
@@ -541,7 +739,8 @@ const API_POST = {
   '/api/delete': async req => {
     const j = await jsonBody(req), ids = Array.isArray(j.ids) ? j.ids.map(String) : [];
     if (!ids.length || ids.length > 1000 || !ids.every(hex)) throw new Bad(400, 'need ids: a list of message ids (1 to 1000)');
-    return { ok: true, deleted: (await rows('DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?)) RETURNING id', JSON.stringify(ids))).length }; // ids that were not found are not counted
+    const gone = await DB.batch(['messages', 'sent'].map(t => sql(`DELETE FROM ${t} WHERE id IN (SELECT value FROM json_each(?)) RETURNING id`, JSON.stringify(ids))));
+    return { ok: true, deleted: gone[0].results.length + gone[1].results.length }; // ids that were not found are not counted
   },
   '/api/delete-all': async req => {
     const to = String((await jsonBody(req)).to || '').trim().toLowerCase();
@@ -567,17 +766,21 @@ async function apiGet(p, q) {
     const order = 'ORDER BY received DESC, rowid DESC LIMIT ? OFFSET ?';
     return json(200, (await (to ? load(`WHERE addr = ? ${order}`, to, lim, off) : load(order, lim, off))).map(card));
   }
+  if (p === '/api/sent') {
+    const lim = Math.min(Math.max(parseInt(q.get('limit')) || 50, 1), 200), off = Math.max(parseInt(q.get('offset')) || 0, 0);
+    return json(200, (await loadFrom('sent', 'WHERE size > 0 ORDER BY received DESC, rowid DESC LIMIT ? OFFSET ?', lim, off)).map(card));
+  }
   if (p === '/api/starred') return json(200, (await load('WHERE starred = 1 ORDER BY received DESC LIMIT 200')).map(card));
   const f = /^\/api\/message\/([0-9a-f]+)(?:\/(?:attachment\/(\d+)|(html|original|eml)))?$/.exec(p);
   if (!f) throw new Bad(404, 'not found');
   const [, id, n, what] = f;
   if (what === 'original' || what === 'eml') { // these two never need the parser
-    const m = (await rows('SELECT size, subject, meta FROM messages WHERE id = ?', id))[0];
+    const m = (await rows(`SELECT size, subject, meta FROM ${tableOf(id)} WHERE id = ?`, id))[0];
     if (!m) throw new Bad(404, 'not found');
     const title = m.meta ? JSON.parse(m.meta).title : words(m.subject);
     return send(200, stream(id, 0, m.size), what === 'eml' ? 'message/rfc822' : 'text/plain; charset=utf-8', what === 'eml' ? { 'Content-Disposition': disposition('attachment', (title || 'message') + '.eml') } : {});
   }
-  const m = (await load('WHERE id = ?', id))[0];
+  const m = (await loadFrom(tableOf(id), tableOf(id) === 'sent' ? 'WHERE id = ? AND size > 0' : 'WHERE id = ?', id))[0];
   if (!m) throw new Bad(404, 'not found');
   const x = m.meta, src = inDatabase(id);
   if (what === 'html') {
@@ -593,7 +796,8 @@ async function apiGet(p, q) {
     return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name) });
   }
   const t = sentAt(m), body = tidy(x.text ? await bodyText(src, x.text) : x.html ? htmlText(await bodyText(src, x.html)) : '');
-  return json(200, { ...card(m), full: long(t), stamp: md(t) + ', ' + hm(t), body, attachments: attachmentsOf(m),
+  const h = m.state || CAN_SEND ? await headersOf(id, m.size) : {};
+  return json(200, { ...card(m), ...(m.state ? { cc: words(h.cc), bcc: words(h.bcc) } : CAN_SEND && { reply: replyTo(m, h) }), full: long(t), stamp: md(t) + ', ' + hm(t), body, attachments: attachmentsOf(m),
     htmlUrl: x.html ? `/api/message/${id}/html` : '', remote: x.remote, unreadable: !!x.unreadable });
 }
 
@@ -624,7 +828,12 @@ async function handle(req) {
   if (p === '/login' && req.method === 'POST') return login(req);
   if (p === '/logout') return send(303, '', 'text/plain', cookie('', 0));
   if (!(isApi && keyOk(req)) && !await cookieOk(req)) return isApi ? json(401, { error: 'unauthorized' }) : send(p === '/' ? 200 : 401, page('Login', loginForm('')));
-  if (API_POST[p]) return get ? json(405, { error: 'method' }) : json(200, await API_POST[p](req, url.searchParams));
+  if (API_POST[p]) {
+    if (get) return json(405, { error: 'method' });
+    // Sending with the cookie only from this site's own page. A browser always says where a POST comes from.
+    if (p === '/api/send' && !keyOk(req) && req.headers.get('origin') !== url.origin) throw new Bad(403, 'Sending is only allowed from the inbox page itself.');
+    return json(200, await API_POST[p](req, url.searchParams, url));
+  }
   if (!get) return json(405, { error: 'method' });
   if (isApi) return apiGet(p, url.searchParams);
   if (p === '/app.js') return send(200, APP_JS, 'application/javascript; charset=utf-8');
@@ -635,7 +844,7 @@ async function handle(req) {
 export default {
   email,
   fetch: req => handle(req).catch(e => {
-    if (e instanceof Bad) return json(e.code, { error: e.message });
+    if (e instanceof Bad) return json(e.code, { error: e.message, ...e.more });
     console.error(e);
     return json(500, { error: 'server error' });
   }),

@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Sending**, through a free Brevo account: Compose, Reply and Reply all from any address on your domain, with Cc, Bcc and attachments. It is off until you set `BREVO_API_KEY` and `SEND_DOMAIN`. Run `schema.sql` again before you deploy.
+- **Sent**: a copy of every mail you send.
+- Drafts are kept in the browser until the mail is sent.
+- `POST /api/send` and `GET /api/sent`.
 - **All mail** view, and **Show older messages** for lists over 200.
 - New mail and new addresses appear on an open page by themselves.
 - `import.mjs` for old mail (`.eml` or `messages.jsonl`), and `test.mjs`.
