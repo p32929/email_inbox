@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Preview lines show the real character instead of codes like `&#39;` or `&zwnj;`.
 - Attachments sent without base64 now arrive byte for byte.
 - Delete works right after opening a link to a message.
 

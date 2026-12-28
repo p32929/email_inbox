@@ -67,6 +67,14 @@ mail: async () => {
     assert.match(csp, /default-src 'none'; img-src 'self' data:;/);
     assert.match((await get(m.htmlUrl + '?images=1')).headers.get('content-security-policy'), /img-src 'self' data: https:/);
   });
+  await test('HTML codes in a preview are shown as characters, from HTML and from plain text', async () => {
+    const codes = 'It&#39;s me&#064;x.test &#x2019;&#146; &eacute;&copy;&hellip; &amp;lt; &unknown; &#0;', want = 'It\'s me@x.test ’’ é©… &lt; &unknown; \ufffd';
+    for (const type of ['html', 'plain']) {
+      await mail('codes@inbox.test', nl(head(type, `Content-Type: text/${type}; charset=utf-8\n`) + `\n&zwnj;&nbsp;&zwnj; &#8203; ${codes}`));
+      const [m] = await list('codes@inbox.test');
+      assert.equal(m.title, type); assert.equal(m.preview, want);
+    }
+  });
   await test('encoded names and subjects, raw UTF-8 headers, other charsets, unencoded 8-bit files', async () => {
     await mail('names@inbox.test', nl(`From: =?UTF-8?B?${Buffer.from('আনা খান').toString('base64')}?= <ana@sender.test>\nSubject: =?ISO-8859-1?Q?Caf=E9_?= =?UTF-8?Q?=E2=9C=93?=\nMessage-ID: <enc@x>\n\nx`));
     let m = await newest('names@inbox.test');
