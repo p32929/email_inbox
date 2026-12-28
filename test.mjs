@@ -1,11 +1,12 @@
 // Runs the real Worker on this computer (wrangler dev, a throwaway database) and checks it from the outside.
 //   node test.mjs            every group, side by side
-//   node test.mjs big        one group: mail, big, access or actions
+//   node test.mjs big        one group: mail, big, access, actions or send
 // Nothing here touches your Cloudflare account.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttp } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +22,8 @@ writeFileSync(join(dir, 'empty.env'), ''); // so a .dev.vars file in this folder
 
 const logFile = join(dir, 'server.log'), log = openSync(logFile, 'a');
 let server, jar = '';
-async function start(password, db = 'db') {
-  const vars = ['--var', `API_KEY:${KEY}`, ...(password ? ['--var', `STARTUP_PASSWORD:${password}`] : [])];
+async function start(password, db = 'db', ...more) {
+  const vars = [...more.flatMap(v => ['--var', v]), '--var', `API_KEY:${KEY}`, ...(password ? ['--var', `STARTUP_PASSWORD:${password}`] : [])];
   server = spawn(cmd, [...pre, 'dev', '--port', PORT, '--inspector-port', await freePort(), '--ip', '127.0.0.1', '--persist-to', join(dir, db), '--env-file', join(dir, 'empty.env'), '--show-interactive-dev-session=false', ...vars],
     { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' }, detached: true, stdio: ['ignore', log, log] });
   for (let i = 0; i < 120; i++) { if (server.exitCode !== null) break; try { await fetch(SITE + '/logout', { redirect: 'manual' }); return; } catch { await sleep(500); } }
@@ -173,12 +174,12 @@ access: async () => {
   await test('no access when signed out, on every route', async () => {
     await mail('files@inbox.test', withFile('Photo', 'dot.png', 'image/png', png));
     const m = await newest('files@inbox.test'), id = m.id, keep = jar;
-    const paths = ['/app.js', '/x', '/api/inboxes', '/api/messages', '/api/starred', '/api/nothing', `/api/message/${id}`, `/api/message/${id}/html`, `/api/message/${id}/original`, `/api/message/${id}/eml`, m.attachments[0].url, m.attachments[0].url + '?inline=1'];
+    const paths = ['/app.js', '/x', '/api/inboxes', '/api/messages', '/api/starred', '/api/sent', '/api/nothing', `/api/message/${id}`, `/api/message/${id}/html`, `/api/message/${id}/original`, `/api/message/${id}/eml`, m.attachments[0].url, m.attachments[0].url + '?inline=1'];
     const [exp, sig] = jar.slice(2).split('.');
     for (const c of ['', 's=1.00', `s=${+exp + 1}.${sig}`, `s=1.${sig}`]) {
       jar = c;
       for (const p of paths) assert.equal((await get(p)).status, 401, p);
-      for (const p of ['/api/star', '/api/delete', '/api/delete-all', '/api/import?id=' + 'a'.repeat(16)]) assert.equal((await get(p, { method: 'POST', body: '{}' })).status, 401, p);
+      for (const p of ['/api/star', '/api/delete', '/api/delete-all', '/api/send', '/api/import?id=' + 'a'.repeat(16)]) assert.equal((await get(p, { method: 'POST', body: '{}' })).status, 401, p);
       const t = await (await get('/')).text();
       assert.match(t, /Enter your password/); assert.doesNotMatch(t, /inbox\.test|class="side"/);
       assert.equal((await get('/api/inboxes', { headers: { authorization: 'Bearer wrong' } })).status, 401);
@@ -240,6 +241,147 @@ actions: async () => {
   await test('when saving fails the mail is refused, not lost silently', async () => {
     assert.notEqual((await mail('a@inbox.test', nl(head('No database') + '\nx'))).status, 200);
   });
+},
+send: async () => {
+  // A stand-in for Brevo. The subject says how it answers. It never passes anything on.
+  const got = [];
+  const fake = createHttp((req, res) => {
+    let t = ''; req.on('data', c => { t += c; }).on('end', () => {
+      const b = JSON.parse(t), say = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      got.push({ url: req.url, key: req.headers['api-key'], ...b });
+      if (/^Slow/.test(b.subject)) return setTimeout(() => say(201, { messageId: '<slow@brevo.test>' }), 1500);
+      if (/^Silent/.test(b.subject) && !got.slice(0, -1).some(g => g.headers.idempotencyKey === b.headers.idempotencyKey)) return; // no answer at all
+      if (/^Silent/.test(b.subject)) return say(400, { code: 'duplicate_parameter', message: 'idempotencyKey already used' });
+      if (/^Crash/.test(b.subject)) return got.filter(g => g.subject === b.subject).length > 1 ? say(201, { messageId: '<again@brevo.test>' }) : say(500, {});
+      if (/^Bad key/.test(b.subject)) return say(401, { code: 'unauthorized', message: 'Key not found' });
+      if (/^Refused/.test(b.subject)) return say(400, { code: 'invalid_parameter', message: 'Unsupported file format: exe' });
+      say(201, { messageId: '<ok@brevo.test>' });
+    });
+  });
+  await new Promise(r => fake.listen(0, '127.0.0.1', r));
+  const schema = readFileSync('schema.sql', 'utf8'), old = join(dir, 'old.sql'), d1 = (...a) => execFileSync(cmd, [...pre, 'd1', 'execute', 'email_inbox', '--local', '--persist-to', join(dir, 'up'), ...a], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+  const on = ['BREVO_API_KEY:test-brevo-key', 'SEND_DOMAIN:inbox.test', 'BREVO_TEST_URL:http://127.0.0.1:' + fake.address().port], bearer = { authorization: 'Bearer ' + KEY };
+  const uuid = () => crypto.randomUUID(), ok = { from: 'shop@inbox.test', to: 'bob@else.test', subject: 'Hi', text: 'Hello' };
+  const post = async (o, headers = { origin: SITE }) => { const r = await get('/api/send', { method: 'POST', body: JSON.stringify({ ...ok, ...o }), headers }); return { status: r.status, ...(await r.json()) }; };
+  const sentList = () => api('/api/sent');
+  try {
+    const cut = schema.indexOf('-- Sent mail.'); assert.ok(cut > 0);
+    writeFileSync(old, schema.slice(0, cut) + schema.slice(schema.indexOf('-- Wrong password tries')));
+    d1('--file', old);
+    await start(PW, 'up'); await signIn(PW);
+    await mail('shop@inbox.test', nl(`From: "Doe, Ann" <ann@sender.test>\nTo: Shop <shop@inbox.test>, "Lee, Bo" <bo@third.test>\nCc: cy@third.test, me@inbox.test, not-an-address\nReply-To: Ann Desk <desk@sender.test>\nSubject: Order\nMessage-ID: <m2@sender.test>\nIn-Reply-To: <m1@sender.test>\nReferences: <m0@sender.test>\n <m1@sender.test>\n\nWhere is it?\n`));
+    const { id } = await newest('shop@inbox.test');
+    await test('no key: receive-only, no Compose, no Reply, nothing can be sent', async () => {
+      assert.doesNotMatch(await (await get('/')).text(), /<button[^>]*compose-btn|<dialog|data-send/);
+      assert.equal((await api('/api/message/' + id)).reply, undefined);
+      assert.equal((await post({})).status, 503);
+    });
+    await stop();
+    await test('an old database is upgraded, twice, and keeps its mail', async () => {
+      const count = () => JSON.parse(d1('--json', '--command', 'SELECT (SELECT count(*) FROM messages) AS m, (SELECT count(*) FROM chunks) AS c, (SELECT sum(count) FROM inboxes) AS i'))[0].results[0], before = count();
+      d1('--file', 'schema.sql'); d1('--file', 'schema.sql');
+      assert.deepEqual(count(), before); assert.equal(before.m, 1);
+    });
+    await start(PW, 'up', ...on);
+    const counts = await api('/api/inboxes');
+
+    await test('send: names, Cc, Bcc, text as HTML, template codes kept as text; kept in Sent and nowhere else', async () => {
+      assert.match(await (await get('/')).text(), /data-send="inbox\.test"/);
+      const r = await post({ name: 'Zoë', to: '"Lee, Bo" <bo@else.test>, BO@else.test; cy@else.test', cc: 'dee@else.test', bcc: ['eve@else.test'], subject: 'Hé {{x}}', text: 'a < b\n  {{params.x}} আনা' });
+      assert.equal(r.status, 200, r.error); assert.equal(r.messageId, '<ok@brevo.test>');
+      const b = got.at(-1);
+      assert.equal(b.url, '/v3/smtp/email'); assert.equal(b.key, 'test-brevo-key');
+      assert.deepEqual(b.sender, { email: 'shop@inbox.test', name: 'Zoë' });
+      assert.deepEqual(b.to, [{ email: 'bo@else.test', name: 'Lee, Bo' }, { email: 'cy@else.test' }]);
+      assert.deepEqual([b.cc, b.bcc], [[{ email: 'dee@else.test' }], [{ email: 'eve@else.test' }]]);
+      assert.match(b.htmlContent, /a &lt; b<br>\n &nbsp;&#123;&#123;params/); assert.doesNotMatch(b.subject + b.textContent, /\{\{/);
+      const m = await api('/api/message/' + r.id);
+      assert.deepEqual([m.sent, m.state, m.title, m.name, m.to, m.cc, m.bcc, m.body], [true, 'sent', 'Hé {{x}}', 'Zoë', 'bo@else.test, cy@else.test', 'dee@else.test', 'eve@else.test', 'a < b\n  {{params.x}} আনা']);
+      assert.deepEqual(await api('/api/inboxes'), counts);
+      assert.ok(!(await api('/api/messages?limit=200')).some(x => x.id === r.id)); assert.equal((await sentList()).length, 1);
+    });
+    await test('reply and reply all: right people, one "Re:", thread headers from the stored mail', async () => {
+      const { reply } = await api('/api/message/' + id);
+      assert.deepEqual(reply, { from: 'shop@inbox.test', to: 'Ann Desk <desk@sender.test>', all: 'Ann Desk <desk@sender.test>, "Lee, Bo" <bo@third.test>', cc: 'cy@third.test', more: true, subject: 'Re: Order' });
+      assert.equal((await post({ ...reply, reply: id, to: reply.all })).status, 200);
+      const b = got.at(-1);
+      assert.equal(b.headers['In-Reply-To'], '<m2@sender.test>'); assert.equal(b.headers.References, '<m0@sender.test> <m1@sender.test> <m2@sender.test>');
+      assert.deepEqual(b.to.map(x => x.email), ['desk@sender.test', 'bo@third.test']);
+      await mail('shop@inbox.test', nl(head('RE: Order') + '\nx'));
+      const [m] = await list('shop@inbox.test');
+      assert.equal((await api('/api/message/' + m.id)).reply.subject, 'RE: Order');
+      await api('/api/delete', { ids: [m.id] });
+    });
+    await test('attachment: Brevo gets the same bytes, and so does Sent; too big and broken files are refused', async () => {
+      const file = randomBytes(2500001), r = await post({ attachments: [{ name: 'a/é.pdf', content: file.toString('base64') }, { name: 'dot.png', content: png.toString('base64') }] });
+      assert.equal(r.status, 200, r.error);
+      const [a, p] = got.at(-1).attachment;
+      assert.equal(a.name, 'a_é.pdf'); assert.equal(sha(Buffer.from(a.content, 'base64')), sha(file)); assert.equal(p.name, 'dot.png');
+      const m = await api('/api/message/' + r.id);
+      assert.deepEqual(m.attachments.map(x => x.name), ['a_é.pdf', 'dot.png']); assert.equal(m.body, 'Hello');
+      assert.equal(sha(await bytes(m.attachments[0].url)), sha(file)); assert.equal(sha(await bytes(m.attachments[1].thumb)), sha(png));
+      const n = got.length;
+      assert.equal((await post({ attachments: [{ name: 'big', content: Buffer.alloc(5.1 * 1048576).toString('base64') }] })).status, 413);
+      assert.equal((await post({ attachments: [{ name: 'x', content: 'no\r\n--b' }] })).status, 400);
+      assert.equal(got.length, n);
+    });
+    await test('wrong From domain, bad addresses and line breaks are refused before Brevo', async () => {
+      const n = got.length, before = (await sentList()).length;
+      for (const from of ['a@else.test', 'a@inbox.test.else.test', 'a@sub.inbox.test', 'Me <a@else.test>']) assert.equal((await post({ from })).status, 403, from);
+      for (const o of [{ from: 'x' }, { from: 'a@inbox.test, b@inbox.test' }, { to: '' }, { to: 'bob' }, { to: 'a@b.test c@d.test' }, { subject: ' ' }, { text: '' }, { id: 'x' }, { attachments: 'x' }, { to: Array(100).fill().map((_, i) => `p${i}@else.test`) },
+        { subject: 'a\r\nBcc: x@else.test' }, { name: 'a\nBcc: x@else.test' }, { to: 'a@else.test\r\nBcc: x@else.test' }, { from: 'shop@inbox.test\n' }, { cc: ['a@else.test\r'] }, { to: '=?UTF-8?Q?a=0D=0ABcc:_x?= <a@else.test>' }, { subject: 'a\u2028b' }])
+        assert.equal((await post(o)).status, 400, JSON.stringify(o).slice(0, 80));
+      assert.equal(got.length, n); assert.equal((await sentList()).length, before);
+    });
+    await test('signed out, another site, or no origin: refused. The API key needs no origin', async () => {
+      const n = got.length;
+      for (const h of [{}, { origin: 'https://evil.test' }, { origin: 'null' }, { origin: SITE + '.evil.test' }]) assert.equal((await post({}, h)).status, 403);
+      assert.equal((await post({}, { origin: SITE, cookie: '' })).status, 401);
+      assert.equal((await post({}, { cookie: '', authorization: 'Bearer wrong' })).status, 401);
+      assert.equal(got.length, n);
+      assert.equal((await post({}, { cookie: '', ...bearer })).status, 200); assert.equal(got.length, n + 1);
+      assert.equal((await get('/api/send')).status, 405);
+    });
+    await test('the same mail five times at once, and once more later, goes out once', async () => {
+      const o = { id: uuid(), subject: 'Slow one' }, n = got.length;
+      const r = await Promise.all(Array.from({ length: 5 }, () => post(o)));
+      assert.equal(got.length, n + 1); assert.deepEqual(r.map(x => x.status).sort(), [200, 409, 409, 409, 409]);
+      const later = await post(o);
+      assert.equal(later.status, 200); assert.equal(later.already, true); assert.equal((await post({ ...o, again: true })).already, true);
+      const other = await post({ ...o, text: 'Changed' });
+      assert.equal(other.status, 409); assert.equal(other.changed, true); assert.equal(got.length, n + 1);
+    });
+    await test('Brevo says no: its own words, nothing in Sent, and the same mail can be tried again', async () => {
+      const before = (await sentList()).length, id = uuid();
+      let r = await post({ id, subject: 'Refused' });
+      assert.equal(r.status, 422); assert.match(r.error, /^Not sent\..*Unsupported file format: exe/); assert.ok(!r.unsure);
+      assert.equal((await post({ id })).status, 200);
+      r = await post({ subject: 'Bad key' });
+      assert.match(r.error, /did not accept the API key.*Key not found/); assert.doesNotMatch(JSON.stringify(r), /test-brevo-key/);
+      assert.equal((await sentList()).length, before + 1);
+    });
+    await test('no clear answer: "may have been sent", never repeated by itself, only on request', async () => {
+      for (const [subject, answer] of [['Crash', 200], ['Silent', 409]]) {
+        const o = { id: uuid(), subject }, n = got.length;
+        let r = await post(o);
+        assert.equal(r.status, 409); assert.equal(r.unsure, true); assert.match(r.error, /may have been sent/i);
+        assert.equal((await sentList())[0].state, 'unsure');
+        assert.equal((await post(o)).unsure, true); assert.equal(got.length, n + 1);
+        const two = await Promise.all([post({ ...o, again: true }), post({ ...o, again: true })]);
+        assert.equal(got.length, n + 2); assert.ok(two.some(x => x.status === answer), JSON.stringify(two));
+        assert.equal(got.at(-1).headers.idempotencyKey, got.at(-2).headers.idempotencyKey);
+        assert.equal((await sentList())[0].state, answer === 200 ? 'sent' : 'unsure');
+      }
+    });
+    await test('delete from Sent; the counts of received mail never moved', async () => {
+      const ids = (await sentList()).map(m => m.id);
+      assert.equal((await api('/api/delete', { ids })).deleted, ids.length);
+      assert.equal((await sentList()).length, 0); assert.equal((await get(`/api/message/${ids[0]}/eml`)).status, 404);
+      assert.deepEqual(await api('/api/inboxes'), counts);
+      await stop();
+      assert.equal(JSON.parse(d1('--json', '--command', 'SELECT count(*) AS c FROM chunks'))[0].results[0].c, 1);
+    });
+  } finally { fake.closeAllConnections(); fake.close(); }
 },
 };
 

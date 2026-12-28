@@ -7,6 +7,7 @@
   // No database_id here: wrangler finds the database in your account by its name.
   "d1_databases": [{ "binding": "DB", "database_name": "email_inbox" }],
   // Times on the page are shown in this time zone.
+  // Secrets, set with "wrangler secret put": STARTUP_PASSWORD, API_KEY, and to send mail BREVO_API_KEY and SEND_DOMAIN.
   "vars": { "TIMEZONE": "Asia/Dubai" },
   // app.js is sent to the browser as it is, so it is loaded as text.
   "rules": [{ "type": "Text", "globs": ["**/app.js"], "fallthrough": true }],

@@ -5,7 +5,8 @@
   var app = document.querySelector('.app');
   if (!app) return; // the login page has no app
   var side = app.querySelector('.side'), listPane = app.querySelector('.list-pane'), readerPane = app.querySelector('.reader-pane');
-  var state = { to: '', starred: false, all: false, id: '' }; // what is on screen now
+  var state = { to: '', starred: false, all: false, sent: false, id: '' }; // what is on screen now
+  var domain = app.dataset.send || ''; // our mail domain; empty when sending is not set up
   var pages = 1, unready = false; // pages of 200 in the list; unready: some rows still wait for their preview
   var ibs = [], starredList = []; // addresses and starred messages, as last loaded
   var seq = 0; // each navigation takes a number; answers to older ones are dropped
@@ -20,7 +21,11 @@
     trash: ico('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'),
     clip: ico('<path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>'),
     file: ico('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
-    more: ico('<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/>')
+    more: ico('<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/>'),
+    x: ico('<path d="M18 6 6 18M6 6l12 12"/>'),
+    sent: ico('<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>'),
+    reply: ico('<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v5"/>'),
+    replyAll: ico('<path d="M7 14 2 9l5-5M12 14 7 9l5-5M7 9h9a6 6 0 0 1 6 6v5"/>')
   };
   var starIco = function (on) { return ico('<path d="' + STAR + '"/>', '', on ? 'currentColor' : 'none'); };
   var avatarBg = function (s) { return 'hsl(' + (Array.from(s).reduce(function (h, c) { return h + c.charCodeAt(0); }, 0) % 360) + ' 60% 42%)'; };
@@ -32,38 +37,38 @@
     return fetch(path, opt).then(function (r) {
       if (r.status === 401) { location.href = '/'; return new Promise(function () {}); }
       return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) { var e = new Error(j.error || 'Request failed (' + r.status + ')'); e.status = r.status; throw e; }
+        if (!r.ok) { var e = new Error(j.error || 'Request failed (' + r.status + ')'); e.status = r.status; e.data = j; throw e; }
         return j;
       });
     });
   }
 
-  // URLs: /?to=ADDRESS, /?all=1 or /?starred=1, and &id=MESSAGE on top of any.
+  // URLs: /?to=ADDRESS, /?all=1, /?starred=1 or /?sent=1, and &id=MESSAGE on top of any.
   function fromUrl(href) {
     var p = new URL(href, location.href).searchParams;
-    return { to: (p.get('to') || '').toLowerCase(), starred: p.get('starred') === '1', all: p.get('all') === '1', id: p.get('id') || '', images: p.get('images') === '1' };
+    return { to: (p.get('to') || '').toLowerCase(), starred: p.get('starred') === '1', all: p.get('all') === '1', sent: p.get('sent') === '1', id: p.get('id') || '', images: p.get('images') === '1' };
   }
   function toUrl(s) {
     var q = [];
-    if (s.starred) q.push('starred=1'); else if (s.all) q.push('all=1'); else if (s.to) q.push('to=' + encodeURIComponent(s.to));
+    if (s.starred) q.push('starred=1'); else if (s.sent) q.push('sent=1'); else if (s.all) q.push('all=1'); else if (s.to) q.push('to=' + encodeURIComponent(s.to));
     if (s.id) q.push('id=' + encodeURIComponent(s.id));
     if (s.id && s.images) q.push('images=1');
     return '/' + (q.length ? '?' + q.join('&') : '');
   }
-  function here(id, images) { return toUrl({ to: state.to, starred: state.starred, all: state.all, id: id, images: images }); } // a message in the list on screen, or the list itself
+  function here(id, images) { return toUrl({ to: state.to, starred: state.starred, all: state.all, sent: state.sent, id: id, images: images }); } // a message in the list on screen, or the list itself
   // The list of a view, newest first, as many pages as are open.
   function loadList(s) {
     if (s.starred) return api('/api/starred');
-    if (!s.to && !s.all) return Promise.resolve([]);
+    if (!s.to && !s.all && !s.sent) return Promise.resolve([]);
     var get = [];
-    for (var i = 0; i < pages; i++) get.push(api('/api/messages?limit=200&offset=' + i * 200 + (s.all ? '' : '&to=' + encodeURIComponent(s.to))));
+    for (var i = 0; i < pages; i++) get.push(api((s.sent ? '/api/sent' : '/api/messages') + '?limit=200&offset=' + i * 200 + (s.all || s.sent ? '' : '&to=' + encodeURIComponent(s.to))));
     return Promise.all(get).then(function (r) { return [].concat.apply([], r); });
   }
 
   // Load one view and paint it. mode: 'push' (new history entry), 'replace', or 'none' (already there, or the back button).
   function show(href, mode) {
     var s = fromUrl(href), my = ++seq;
-    if (s.all !== state.all || s.starred !== state.starred || (s.to && s.to !== state.to)) pages = 1; // another list
+    if (s.all !== state.all || s.sent !== state.sent || s.starred !== state.starred || (s.to && s.to !== state.to)) pages = 1; // another list
     if (mode === 'push' && href !== location.pathname + location.search) history.pushState(null, '', href);
     else if (mode === 'replace') history.replaceState(null, '', href);
     var menu = document.getElementById('menu'); if (menu) menu.checked = false; // close the phone menu
@@ -72,8 +77,9 @@
     Promise.all([api('/api/inboxes'), api('/api/starred'), openP]).then(function (r) {
       if (my !== seq) return;
       var open = r[2] && !r[2].missing ? r[2] : null;
-      if (open) s.to = open.to; // an open message keeps its address highlighted
-      else if (!s.to && !s.starred && !s.all && r[0].length) s.to = r[0][0].to; // open the newest address by default
+      if (open && open.sent) { s.sent = true; s.starred = s.all = false; s.to = ''; }
+      else if (open) { s.to = open.to; s.sent = false; } // an open message keeps its address highlighted
+      else if (!s.to && !s.starred && !s.all && !s.sent && r[0].length) s.to = r[0][0].to; // open the newest address by default
       s.id = open ? open.id : '';
       ibs = r[0]; starredList = r[1]; state = s;
       return (s.starred ? Promise.resolve(starredList) : loadList(s)).then(function (items) {
@@ -83,11 +89,13 @@
     }).catch(function (e) { if (my === seq) showError(e.message); });
   }
 
+  var reading = null; // the open message, for Reply
   function paint(items, open, missing) {
     app.classList.remove('loading');
     app.classList.toggle('is-open', !!open);
     side.querySelector('.side-nav').innerHTML = sideNav();
     drawList(items);
+    reading = open;
     readerPane.innerHTML = open ? readerHtml(open) : missing ? '<div class="empty-reader"><div><p class="m-0">No such message.</p></div></div>' : '<div class="empty-reader"><div>' + I.mail + '<p class="m-0">Select a message to read.</p></div></div>';
     readerPane.scrollTop = 0;
   }
@@ -110,7 +118,7 @@
     var my = seq;
     api('/api/inboxes').then(function (r) {
       if (my !== seq || (!unready && JSON.stringify(r) === JSON.stringify(ibs))) return;
-      if (!state.to && !state.all && !state.starred) return show('/', 'none'); // the first mail ever
+      if (!state.to && !state.all && !state.starred && !state.sent) return show('/', 'none'); // the first mail ever
       return loadList(state).then(function (items) {
         if (my !== seq || pending) return;
         ibs = r; if (state.starred) starredList = items;
@@ -126,10 +134,11 @@
   function sideNav() {
     var s = state;
     return '<ul class="uk-nav uk-nav-default"><li' + (s.starred ? ' class="uk-active"' : '') + '><a href="/?starred=1"' + (s.starred ? ' aria-current="page"' : '') + '>' + starIco(true) + '<span class="txt">Starred</span><span class="uk-badge uk-badge-secondary">' + starredList.length + '</span></a></li>' +
-      '<li' + (s.all ? ' class="uk-active"' : '') + '><a href="/?all=1"' + (s.all ? ' aria-current="page"' : '') + '>' + I.mail + '<span class="txt">All mail</span><span class="uk-badge uk-badge-secondary">' + ibs.reduce(function (n, i) { return n + i.count; }, 0) + '</span></a></li></ul>' +
+      '<li' + (s.all ? ' class="uk-active"' : '') + '><a href="/?all=1"' + (s.all ? ' aria-current="page"' : '') + '>' + I.mail + '<span class="txt">All mail</span><span class="uk-badge uk-badge-secondary">' + ibs.reduce(function (n, i) { return n + i.count; }, 0) + '</span></a></li>' +
+      (domain || s.sent ? '<li' + (s.sent ? ' class="uk-active"' : '') + '><a href="/?sent=1"' + (s.sent ? ' aria-current="page"' : '') + '>' + I.sent + '<span class="txt">Sent</span></a></li>' : '') + '</ul>' +
       '<div class="side-label">Addresses</div>' +
       (ibs.length ? '<ul class="uk-nav uk-nav-default">' + ibs.map(function (i) {
-        var on = !s.starred && !s.all && i.to === s.to;
+        var on = !s.starred && !s.all && !s.sent && i.to === s.to;
         return '<li' + (on ? ' class="uk-active"' : '') + '><a href="' + esc('/?to=' + encodeURIComponent(i.to)) + '"' + (on ? ' aria-current="page"' : '') + '><span class="txt">' + esc(i.to) + '</span><span class="uk-badge uk-badge-secondary">' + i.count + '</span></a></li>';
       }).join('') + '</ul>' : '<p class="uk-text-meta m-0">No addresses yet.</p>');
   }
@@ -140,25 +149,28 @@
   }
 
   function listHtml(items, openId) {
-    var s = state, starredMode = s.starred, mixed = s.starred || s.all; // mixed: mail of several addresses
-    var ib = ibs.filter(function (i) { return s.all || i.to === s.to; }), total = starredMode ? items.length : ib.reduce(function (n, i) { return n + i.count; }, 0);
+    var s = state, starredMode = s.starred, mixed = s.starred || s.all || s.sent; // mixed: mail of several addresses
+    var ib = ibs.filter(function (i) { return s.all || i.to === s.to; }), total = starredMode || s.sent ? items.length : ib.reduce(function (n, i) { return n + i.count; }, 0);
+    var more = s.sent ? items.length === pages * 200 : items.length < total;
     if (!s.to && !mixed) return '<div class="pane-head"><h2>Inbox</h2></div><div class="empty">No addresses yet. Mail sent to your addresses will show up here.</div>';
-    var head = '<div class="pane-head"><h2>' + esc(starredMode ? 'Starred' : s.all ? 'All mail' : s.to) + '</h2><span class="uk-text-meta">' + plural(total, 'message') + '</span></div>';
-    if (!items.length) return head + '<div class="empty">' + (starredMode ? 'No starred messages yet. Press the star on a message to add it here.' : s.all ? 'No mail yet.' : 'No messages for ' + esc(s.to) + ' yet.') + '</div>';
+    var head = '<div class="pane-head"><h2>' + esc(starredMode ? 'Starred' : s.sent ? 'Sent' : s.all ? 'All mail' : s.to) + '</h2><span class="uk-text-meta">' + plural(total, 'message') + (s.sent && more ? ' shown' : '') + '</span></div>';
+    if (!items.length) return head + '<div class="empty">' + (starredMode ? 'No starred messages yet. Press the star on a message to add it here.' : s.sent ? 'Nothing sent yet. Mail you send from here is kept here.' : s.all ? 'No mail yet.' : 'No messages for ' + esc(s.to) + ' yet.') + '</div>';
     var rows = items.map(function (m) {
       var cur = m.id === openId;
-      return '<li class="mrow' + (cur ? ' current' : '') + '"><div class="mcol"><input class="uk-checkbox" type="checkbox" name="ids" value="' + esc(m.id) + '" aria-label="Select message">' + starBtn(m.id, m.starred) + '</div>' +
-        '<a class="mlink" href="' + esc(here(m.id)) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(m.when) + '</time></span></div>' +
+      return '<li class="mrow' + (cur ? ' current' : '') + '"><div class="mcol"><input class="uk-checkbox" type="checkbox" name="ids" value="' + esc(m.id) + '" aria-label="Select message">' + (m.sent ? '' : starBtn(m.id, m.starred)) + '</div>' +
+        '<a class="mlink" href="' + esc(here(m.id)) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.sent ? 'To: ' + m.to : m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(m.when) + '</time></span></div>' +
         '<div class="subj">' + esc(m.title || '(no subject)') + '</div><div class="prev">' + esc(m.preview) + '</div>' +
-        (mixed ? '<div class="addr-line">' + esc(m.to) + '</div>' : '') + '</a></li>';
+        (mixed ? '<div class="addr-line">' + (m.sent ? stateText(m) + esc(m.addr) : esc(m.to)) + '</div>' : '') + '</a></li>';
     }).join('');
     return head + '<form method="post" action="/confirm" class="list-form"><div class="toolbar">' +
       '<label class="check-all"><input class="uk-checkbox" type="checkbox" name="all" value="1"><span>Select all</span></label>' +
       '<div class="sel-bar"><button class="uk-btn uk-btn-destructive uk-btn-sm" type="button" name="op" value="delete">Delete selected</button></div>' +
       (mixed ? '' : '<button class="uk-btn uk-btn-secondary uk-btn-sm delete-all" type="button" name="op" value="all">Delete all</button>') +
-      '</div><ul class="uk-list msgs">' + rows + (items.length < total ? '<li class="empty"><button class="uk-btn uk-btn-secondary uk-btn-sm older" type="button">Show older messages</button></li>' : '') + '</ul></form>';
+      '</div><ul class="uk-list msgs">' + rows + (more ? '<li class="empty"><button class="uk-btn uk-btn-secondary uk-btn-sm older" type="button">Show older messages</button></li>' : '') + '</ul></form>';
   }
 
+  // Nothing for a mail that was sent; a clear word for one that may not have been.
+  function stateText(m) { return m.state === 'unsure' ? '<span class="state">May have been sent</span> · ' : m.state === 'sending' ? '<span class="state">Being sent</span> · ' : ''; }
   function clipBadge(m) { return m.clips ? '<span class="clip" title="' + esc(plural(m.clips, 'attachment')) + '">' + I.clip + '<span>' + m.clips + '</span></span>' : ''; }
   // Attachments under the mail: a card with a picture for images, a chip for other files.
   function attachHtml(list) {
@@ -176,28 +188,30 @@
       '<div id="more-menu" popover class="more-menu"><a class="more-item" href="' + u + '/original" target="_blank" rel="noopener">Show original</a><a class="more-item" href="' + u + '/eml" download>Download message (.eml)</a></div>';
   }
 
+  function replyBtn(mode, label, icon) { return '<button class="uk-btn uk-btn-ghost uk-btn-sm reply-btn" type="button" value="' + mode + '" aria-label="' + label + '" title="' + label + '">' + icon + '<span>' + label + '</span></button>'; }
   function readerHtml(m) {
     var s = state, name = m.name || m.addr, back = here('');
     var frame = m.htmlUrl ? '<iframe class="mail-frame" title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer" src="' + esc(m.htmlUrl + (s.images ? '?images=1' : '')) + '"></iframe>' : '<div class="body">' + esc(m.body || '(empty message)') + '</div>';
     var imgs = m.htmlUrl && m.remote && !s.images ? '<div class="img-bar"><span>Images are hidden to protect your privacy.</span><a class="uk-btn uk-btn-secondary uk-btn-sm" href="' + esc(here(m.id, true)) + '">Show images</a></div>' : '';
     return '<article class="reader"><div class="reader-bar">' +
       '<a class="uk-btn uk-btn-ghost uk-btn-sm reader-back" href="' + esc(back) + '">' + I.back + '<span>Back</span></a><span class="sp"></span>' +
-      starBtn(m.id, m.starred) +
+      (m.reply ? replyBtn('reply', 'Reply', I.reply) + (m.reply.more ? replyBtn('all', 'Reply all', I.replyAll) : '') : '') +
+      (m.sent ? '' : starBtn(m.id, m.starred)) +
       '<button class="uk-btn uk-btn-ghost uk-btn-icon uk-btn-sm reader-delete" type="button" aria-label="Delete message" title="Delete message">' + I.trash + '</button>' +
       moreBtn(m.id) + '</div>' +
       '<div class="reader-inner"><h1>' + esc(m.title || '(no subject)') + '</h1>' +
       '<div class="from"><span class="uk-avatar uk-avatar-rounded avatar" style="background:' + avatarBg(name) + '">' + esc(name.trim().charAt(0).toUpperCase() || '?') + '</span>' +
-      '<div class="from-main"><div class="fline">' + (m.name ? '<span class="fname">' + esc(m.name) + '</span> <span class="fmeta">&lt;' + esc(m.addr) + '&gt;</span>' : '<span class="fname">' + esc(m.addr) + '</span>') + '</div><div class="fmeta">to ' + esc(m.to) + '</div></div>' +
+      '<div class="from-main"><div class="fline">' + (m.name ? '<span class="fname">' + esc(m.name) + '</span> <span class="fmeta">&lt;' + esc(m.addr) + '&gt;</span>' : '<span class="fname">' + esc(m.addr) + '</span>') + '</div><div class="fmeta">' + stateText(m) + 'to ' + esc(m.to) + (m.cc ? '<br>cc ' + esc(m.cc) : '') + (m.bcc ? '<br>bcc ' + esc(m.bcc) : '') + '</div></div>' +
       '<time class="fdate" title="' + esc(m.full) + '">' + esc(m.stamp) + '</time></div>' +
       (m.unreadable ? '<div class="img-bar"><span>This mail could not be read properly. Its source is below; <a href="/api/message/' + esc(m.id) + '/original" target="_blank" rel="noopener">Show original</a> has all of it.</span></div>' : '') + imgs + frame + attachHtml(m.attachments) + '</div></article>';
   }
 
-  // Small alerts placed under the pane heading (or the reader bar).
+  // Small alerts placed under the pane heading (or the reader bar). cls 'good': not an error.
   function inlineAlert(host, cls, html) {
     document.querySelectorAll('.inline-alert').forEach(function (el) { el.remove(); });
     var ref = host.querySelector('.pane-head, .reader-bar');
-    if (ref) ref.insertAdjacentHTML('afterend', '<div class="uk-alert uk-alert-destructive flash inline-alert' + (cls ? ' ' + cls : '') + '">' + html + '</div>');
-    else host.insertAdjacentHTML('afterbegin', '<div class="uk-alert uk-alert-destructive flash inline-alert' + (cls ? ' ' + cls : '') + '">' + html + '</div>');
+    html = '<div class="uk-alert ' + (cls === 'good' ? '' : 'uk-alert-destructive ') + 'flash inline-alert' + (cls ? ' ' + cls : '') + '" role="' + (cls === 'good' ? 'status' : 'alert') + '">' + html + '</div>';
+    if (ref) ref.insertAdjacentHTML('afterend', html); else host.insertAdjacentHTML('afterbegin', html);
   }
   function showError(msg) {
     app.classList.remove('loading');
@@ -270,6 +284,8 @@
       e.preventDefault(); show(a.getAttribute('href'), 'push'); return;
     }
     if (!b) return;
+    if (b.classList.contains('compose-btn')) { openCompose('new'); return; }
+    if (b.classList.contains('reply-btn')) { openCompose(b.value); return; }
     if (b.classList.contains('star')) { e.preventDefault(); toggleStar(b); return; }
     if (b.classList.contains('older')) { e.preventDefault(); pages++; show(toUrl(state), 'none'); return; }
     if (b.classList.contains('reader-delete')) { e.preventDefault(); askDelete(readerPane, 'Delete this message?', { ids: [state.id] }); return; }
@@ -287,6 +303,116 @@
   app.addEventListener('change', function (e) {
     if (e.target.name === 'all') listPane.querySelectorAll('input[name=ids]').forEach(function (i) { i.checked = e.target.checked; });
   });
+  // ---- Writing a mail. There is one draft for new mail and one per message answered. A draft lives in this browser from the first
+  // key pressed until it is sent or discarded. Each has an id made here: the server sends one id only once.
+  var win = document.querySelector('.compose'), form = win && win.querySelector('form'), d = null, sending = false, saver = 0, unsaved = false;
+  var FIELDS = ['from', 'name', 'to', 'cc', 'bcc', 'subject', 'text'], FILES_MAX = 5 * 1024 * 1024;
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k) || ''; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); return true; } catch (e) { return ''; } }
+  function part(c) { return win.querySelector('.' + c); }
+  function note(msg, bad) { var n = part('c-note'); n.hidden = !msg; n.textContent = msg || ''; n.className = 'uk-alert c-note' + (bad ? ' uk-alert-destructive' : ''); n.setAttribute('role', bad ? 'alert' : 'status'); if (bad) { n.scrollIntoView({ block: 'nearest' }); n.focus(); } }
+  function saveDraft() {
+    clearTimeout(saver); saver = 0;
+    if (!d) return;
+    FIELDS.forEach(function (k) { d[k] = form.elements[k].value; });
+    unsaved = !store(d.key, JSON.stringify(Object.assign({}, d, { files: undefined, had: d.files.length })));
+  }
+  function setAgain(on) { d.again = on; part('c-send').textContent = on ? 'Send again' : 'Send'; }
+  function newId() { d.id = crypto.randomUUID(); }
+
+  function openCompose(mode) { // 'new', or 'reply' or 'all' for the open message
+    if (!win || win.open || sending) return;
+    var m = reading, r = mode === 'new' ? null : m && m.reply, key = 'inbox-draft:' + (r ? mode + ':' + m.id : 'new'), old = null;
+    if (mode !== 'new' && !r) return;
+    try { old = JSON.parse(store(key)); } catch (e) {} // no draft
+    if (old && old.id) d = old;
+    else {
+      var on = '@' + domain, mine = r ? r.from : state.to.slice(-on.length) === on ? state.to : '';
+      d = { from: mine || store('inbox-from'), name: store('inbox-name'), to: r ? (mode === 'all' ? r.all : r.to) : '', cc: mode === 'all' ? r.cc : '', bcc: '', subject: r ? r.subject : '',
+        text: r ? '\n\nOn ' + m.full + ', ' + (m.name ? m.name + ' <' + m.addr + '>' : m.addr) + ' wrote:\n' + m.body.slice(0, 100000).replace(/^/gm, '> ') : '', reply: r ? m.id : '' };
+      newId();
+    }
+    d.key = key; d.files = [];
+    FIELDS.forEach(function (k) { form.elements[k].value = d[k] || ''; });
+    showCopies(!!(d.cc || d.bcc));
+    part('compose-head').querySelector('h2').textContent = r ? (mode === 'all' ? 'Reply all' : 'Reply') : 'New message';
+    document.getElementById('c-known').innerHTML = ibs.filter(function (i) { return i.to.slice(-domain.length - 1) === '@' + domain; }).map(function (i) { return '<option value="' + esc(i.to) + '">'; }).join('');
+    form.elements.from.placeholder = 'anything@' + domain;
+    setAgain(!!d.again); drawFiles();
+    note(!old ? '' : (d.again ? 'This mail may have been sent. Look in Sent, or in the log in Brevo, before you send it again.' : 'Your draft is back.') + (d.had ? ' Files are not kept in a draft: attach them again.' : ''));
+    document.getElementById('menu').checked = false;
+    win.showModal();
+    var t = form.elements[!d.from ? 'from' : r || d.to ? 'text' : 'to']; t.focus();
+    if (t.name === 'text') { t.setSelectionRange(0, 0); t.scrollTop = 0; }
+  }
+  function showCopies(on) { ['cc', 'bcc'].forEach(function (k) { form.elements[k].parentNode.hidden = !on; }); part('c-more').hidden = on; }
+  function drawFiles() {
+    part('c-files').innerHTML = d.files.map(function (f, i) {
+      return '<li><span class="att-name">' + esc(f.name) + '</span><span class="att-size">' + (f.size < 1048576 ? Math.ceil(f.size / 1024) + ' KB' : (f.size / 1048576).toFixed(1) + ' MB') + '</span><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-btn-sm" value="' + i + '" aria-label="Remove ' + esc(f.name) + '" title="Remove">' + I.x + '</button></li>';
+    }).join('');
+  }
+  function readFile(f) {
+    return new Promise(function (ok, no) {
+      var r = new FileReader();
+      r.onload = function () { ok({ name: f.name, content: r.result.slice(r.result.indexOf(',') + 1) }); };
+      r.onerror = function () { no(Object.assign(new Error(f.name + ' could not be read. Remove it and attach it again. Nothing was sent.'), { data: { error: 1 } })); };
+      r.readAsDataURL(f);
+    });
+  }
+  function busy(on) { sending = on; form.setAttribute('aria-busy', on); form.querySelectorAll('input,textarea,button').forEach(function (e) { e.disabled = on; }); if (on) part('c-send').textContent = 'Sending…'; }
+  function closeCompose() { d = null; unsaved = false; if (win.open) win.close(); }
+
+  function submit() {
+    if (sending || !d) return;
+    saveDraft(); note('');
+    var mail = { id: d.id, reply: d.reply, again: !!d.again };
+    FIELDS.forEach(function (k) { mail[k] = d[k]; });
+    busy(true);
+    Promise.all(d.files.map(readFile)).then(function (files) { mail.attachments = files; return api('/api/send', mail); }).then(function (r) {
+      store(d.key, null); store('inbox-from', d.from.trim()); store('inbox-name', d.name.trim());
+      busy(false); closeCompose();
+      var said = '<p class="m-0">' + (r.already ? 'This mail was already sent before, so it was not sent a second time.' : 'Sent to ' + esc(mail.to) + '.') + ' <a href="/?sent=1&amp;id=' + esc(r.id) + '">Open it</a></p>';
+      if (state.sent && !state.id) show(here(''), 'none');
+      inlineAlert(app.classList.contains('is-open') ? readerPane : listPane, 'good', said);
+    }).catch(function (e) {
+      var j = e.data || {};
+      busy(false);
+      if (j.changed) { newId(); setAgain(false); note(e.message + ' Press Send to send it as a new mail.', true); }
+      else if (j.error) { setAgain(!!j.unsure); note(e.message, true); }
+      else { setAgain(!!d.again); note('No answer from your inbox, so this mail may have been sent. Press ' + part('c-send').textContent + ' to check: it will not go out twice.', true); }
+      saveDraft();
+      if (!win.open) win.showModal();
+    });
+  }
+
+  if (win) {
+    form.addEventListener('submit', function (e) { e.preventDefault(); submit(); });
+    form.addEventListener('input', function (e) { if (e.target.type !== 'file' && !saver) saver = setTimeout(saveDraft, 300); });
+    form.addEventListener('keydown', function (e) { if (e.key !== 'Enter' || (e.target.tagName !== 'INPUT' && !e.metaKey && !e.ctrlKey)) return;
+      if (e.target.type !== 'file') e.preventDefault(); // Enter alone in a field must not send
+      if (e.metaKey || e.ctrlKey) submit();
+    });
+    form.addEventListener('change', function (e) {
+      if (e.target.type !== 'file') return;
+      var add = Array.from(e.target.files), sum = d.files.concat(add).reduce(function (n, f) { return n + f.size; }, 0), empty = add.find(function (f) { return !f.size; });
+      e.target.value = ''; // so the same file can be picked again
+      if (empty) return note(empty.name + ' is empty, so it was not attached.', true);
+      if (sum > FILES_MAX) return note('Too big: the files of one mail can be 5 MB together.', true);
+      note(''); d.files = d.files.concat(add); drawFiles(); saveDraft();
+    });
+    win.addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b || sending) return;
+      if (b.classList.contains('c-close')) win.close();
+      else if (b.classList.contains('c-more')) { showCopies(true); form.elements.cc.focus(); }
+      else if (b.classList.contains('c-discard')) { if (confirm('Discard this draft?')) { clearTimeout(saver); saver = 0; store(d.key, null); closeCompose(); } }
+      else if (b.closest('.c-files')) { d.files.splice(+b.value, 1); drawFiles(); saveDraft(); part('c-attach').querySelector('input').focus(); }
+    });
+    win.addEventListener('cancel', function (e) { if (sending) e.preventDefault(); }); // Escape
+    win.addEventListener('close', function () { if (sending || !d) return; if (saver || d.files.length) saveDraft(); closeCompose(); });
+    window.addEventListener('pagehide', function () { if (saver) saveDraft(); });
+    window.addEventListener('beforeunload', function (e) { if (saver) saveDraft(); if (sending || (d && (d.files.length || unsaved))) e.preventDefault(); });
+  }
+
   // Back and forward buttons: draw the view for the address bar.
   window.addEventListener('popstate', function () { show(location.href, 'none'); });
   show(location.href, 'none'); // the first view
