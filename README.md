@@ -44,7 +44,7 @@ npx wrangler secret put STARTUP_PASSWORD
 2. Open **Routing Rules**, turn on the **Catch-all rule**, choose **Send to a Worker**, pick `email-inbox`, and save. "Catch-all" means every address on your domain.
 3. Send a mail to any address on your domain. It shows up in your inbox.
 
-If another company handles mail for this domain now, that mail will come here instead.
+Use a domain that no other company handles mail for. Cloudflare refuses to onboard it while the other company's mail records (MX) are still there.
 
 ## Send mail (optional)
 
