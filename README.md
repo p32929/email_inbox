@@ -12,12 +12,13 @@ It runs in your own free [Cloudflare](https://www.cloudflare.com) account, so yo
 
 You need a free Cloudflare account with your domain in it, and a free GitHub account.
 
-1. Press this button and sign in.
+1. Press this button and sign in to Cloudflare.
 
    [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/p32929/email_inbox)
 
-2. Type a long password in the `STARTUP_PASSWORD` box. Leave the rest as it is and press the deploy button.
-3. When it is done, open the address Cloudflare shows (it ends in `.workers.dev`) and sign in with your password.
+2. Press **New GitHub connection** and allow it. Cloudflare keeps your own copy of the app there.
+3. Type a long password in the `STARTUP_PASSWORD` box. Leave the rest as it is and press **Deploy**.
+4. When it is done, open the address Cloudflare shows (it ends in `.workers.dev`) and sign in with your password.
 
 Now [receive mail](#receive-mail).
 
