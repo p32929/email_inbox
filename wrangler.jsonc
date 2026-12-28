@@ -1,0 +1,14 @@
+{
+  "name": "email-inbox",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  // No database_id here: wrangler finds the database in your account by its name.
+  "d1_databases": [{ "binding": "DB", "database_name": "email_inbox" }],
+  // Times on the page are shown in this time zone.
+  "vars": { "TIMEZONE": "Asia/Dubai" },
+  // app.js is sent to the browser as it is, so it is loaded as text.
+  "rules": [{ "type": "Text", "globs": ["**/app.js"], "fallthrough": true }],
+  "observability": { "enabled": true }
+}

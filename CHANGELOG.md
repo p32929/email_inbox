@@ -1,12 +1,30 @@
 # Changelog
 
-What changed in inbox, newest first. It has no version numbers or releases, so changes are grouped by month.
+What changed in email_inbox (before: inbox), newest first. It has no version numbers or releases, so changes are grouped by month.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2026-12
 
+### Changed
+
+- The whole app is now one Cloudflare Worker with a D1 database. The Node.js server, the tunnel and the mail receiver on port 25 are gone, so nothing has to stay on.
+- The password is now the Worker secret `STARTUP_PASSWORD`. A new password signs everybody out.
+- The API no longer returns the raw mail inside `/api/message/<id>`; use `/original` or `/eml`.
+- The page needs JavaScript.
+
 ### Added
+
+- **All mail** view, and **Show older messages** for lists over 200.
+- New mail and new addresses appear on an open page by themselves.
+- `import.mjs` for old mail (`.eml` or `messages.jsonl`), and `test.mjs`.
+
+### Fixed
+
+- Attachments sent without base64 now arrive byte for byte.
+- Delete works right after opening a link to a message.
+
+### First version
 
 - First version: a self-hosted, Gmail-style inbox for every address on your domain, with no npm packages.
 - A Cloudflare Email Worker passes each message to a small Node.js server that stores it.
