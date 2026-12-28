@@ -221,10 +221,25 @@ async function sizeOf(src, x) {
   return Math.floor((l ? n - Math.floor(n / l[0].length) * l[2].length : n) * 3 / 4);
 }
 const bodyText = async (src, b) => decodeBytes(b.cs, decodeTE(await src.text(b.s, Math.min(b.e, b.s + BODY_MAX)), b.enc));
-const htmlText = h => h.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
-  .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+// HTML codes (&amp; &#39; &#x2019; &zwnj;) -> the characters. One pass, so "&amp;lt;" reads as "&lt;". Unknown names stay as they are.
+const NAMED = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", ensp: ' ', emsp: ' ', thinsp: ' ', zwnj: '\u200c', zwj: '\u200d', lrm: '\u200e', rlm: '\u200f',
+  ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', sbquo: '‚', ldquo: '“', rdquo: '”', bdquo: '„', lsaquo: '‹', rsaquo: '›', bull: '•', hellip: '…', euro: '€', trade: '™', minus: '−',
+  larr: '←', uarr: '↑', rarr: '→', darr: '↓', check: '✓', star: '☆', starf: '★', hearts: '♥', OElig: 'Œ', oelig: 'œ', Scaron: 'Š', scaron: 'š', Yuml: 'Ÿ' }));
+// The names of characters 160 to 255, in order.
+`nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest
+Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig
+agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml`
+  .split(/\s+/).forEach((name, i) => NAMED.set(name, String.fromCharCode(160 + i)));
+const decodeEntities = t => t.replace(/&(?:#(\d+|x[\da-f]+);?|([a-z][a-z\d]*);)/gi, (all, num, name) => {
+  if (name) return NAMED.get(name) ?? all;
+  const c = Number(/^x/i.test(num) ? '0' + num : num);
+  if (c > 127 && c < 160) return decodeBytes('windows-1252', Buffer.from([c])); // old mail programs mean Windows characters here, as browsers read it
+  return !c || c > 0x10ffff || (c >= 0xd800 && c < 0xe000) ? '\ufffd' : String.fromCodePoint(c);
+}).replace(/\u00a0/g, ' ');
+const htmlText = h => decodeEntities(h.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n').replace(/<[^>]+>/g, ''));
 const tidy = t => t.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-const preview = t => tidy(t).replace(/\s+/g, ' ').slice(0, 140);
+// Spaces, and the invisible characters newsletters pad their first line with, become one space. Inside a word (Bangla, emoji) they stay.
+const preview = t => tidy(t.replace(/[\s\u00ad\u034f\u200b-\u200f\u2060\ufeff]+/g, r => (/\s/.test(r) ? ' ' : r))).slice(0, 140);
 function sender(f) { // From header -> { name, addr }
   f = words(f); const r = /^"?(.*?)"?\s*<([^>]+)>$/.exec(f);
   return r ? { name: r[1].trim(), addr: r[2] } : { name: '', addr: f };
@@ -242,7 +257,7 @@ async function parseMail(m) {
     return { at: null, t: '' };
   };
   const text = await first('text/plain'), html = await first('text/html');
-  out.text = text.at; out.html = html.at; out.preview = preview(text.t || htmlText(html.t));
+  out.text = text.at; out.html = html.at; out.preview = preview(text.t ? decodeEntities(text.t) : htmlText(html.t)); // some senders leave HTML codes in the plain text too
   const cids = new Set([...html.t.matchAll(/\bcid:([^"'\s>)]+)/gi)].map(x => x[1]));
   out.remote = /<img[^>]+\bsrc\s*=\s*["']?https?:/i.test(html.t) || /url\(\s*["']?https?:/i.test(html.t);
   for (const x of all.filter(x => !isBody(x))) {
