@@ -52,6 +52,7 @@ const PW = 'right horse';
 const GROUPS = {
 mail: async () => {
   await start(PW); await signIn(PW);
+  await test('empty database, page opened first: signed in, no addresses yet', async () => assert.deepEqual(await api('/api/inboxes'), []));
   await test('plain mail; a new address appears in the sidebar by itself', async () => {
     assert.ok(!(await api('/api/inboxes')).some(i => i.to === 'never-seen@inbox.test'));
     await mail('Never-Seen@inbox.test', nl(head('Hello') + '\nFirst line\n\nSecond line\n'));
@@ -155,7 +156,7 @@ big: async () => {
 },
 access: async () => {
   await start(''); // the password is not set
-  await test('password not set: every page says so, nothing is readable, mail is still saved', async () => {
+  await test('empty database, password not set: the very first mail is saved, every page says so, nothing is readable', async () => {
     assert.equal((await mail('early@inbox.test', nl(head('Before the password') + '\nhi'))).status, 200);
     for (const p of ['/', '/app.js', '/api/inboxes', '/api/messages']) {
       const r = await get(p, { headers: { authorization: 'Bearer ' + KEY } }), t = await r.text();
@@ -237,9 +238,24 @@ actions: async () => {
     assert.equal(new Set([...a, ...b].map(m => m.id)).size, 4);
   });
   await stop();
-  await start('x', 'no-tables');
+  const bad = (db, q) => execFileSync(cmd, [...pre, 'd1', 'execute', 'email_inbox', '--local', '--persist-to', join(dir, db), '--command', q], { stdio: 'ignore' });
+  bad('db', "CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'database is full'); END");
+  await start('x');
   await test('when saving fails the mail is refused, not lost silently', async () => {
-    assert.notEqual((await mail('a@inbox.test', nl(head('No database') + '\nx'))).status, 200);
+    assert.notEqual((await mail('a@inbox.test', nl(head('Database full') + '\nx'))).status, 200);
+  });
+  await stop();
+  bad('half', 'CREATE TABLE messages (x)');
+  await start(PW, 'half');
+  await test('when the tables cannot be made the mail is refused too', async () => {
+    assert.notEqual((await mail('a@inbox.test', nl(head('No tables') + '\nx'))).status, 200);
+  });
+  await stop();
+  bad('half', 'DROP TABLE messages');
+  await start(PW, 'half'); await signIn(PW);
+  await test('nothing half-made is left: once the tables can be made, the next mail is saved', async () => {
+    assert.equal((await mail('a@inbox.test', nl(head('Second try') + '\nx'))).status, 200);
+    assert.deepEqual((await list('a@inbox.test')).map(m => m.title), ['Second try']);
   });
 },
 send: async () => {
@@ -260,7 +276,7 @@ send: async () => {
   });
   await new Promise(r => fake.listen(0, '127.0.0.1', r));
   const schema = readFileSync('schema.sql', 'utf8'), old = join(dir, 'old.sql'), d1 = (...a) => execFileSync(cmd, [...pre, 'd1', 'execute', 'email_inbox', '--local', '--persist-to', join(dir, 'up'), ...a], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
-  const on = ['BREVO_API_KEY:test-brevo-key', 'SEND_DOMAIN:inbox.test', 'BREVO_TEST_URL:http://127.0.0.1:' + fake.address().port], bearer = { authorization: 'Bearer ' + KEY };
+  const on = ['BREVO_API_KEY:test-brevo-key', 'BREVO_TEST_URL:http://127.0.0.1:' + fake.address().port], bearer = { authorization: 'Bearer ' + KEY };
   const uuid = () => crypto.randomUUID(), ok = { from: 'shop@inbox.test', to: 'bob@else.test', subject: 'Hi', text: 'Hello' };
   const post = async (o, headers = { origin: SITE }) => { const r = await get('/api/send', { method: 'POST', body: JSON.stringify({ ...ok, ...o }), headers }); return { status: r.status, ...(await r.json()) }; };
   const sentList = () => api('/api/sent');
@@ -268,7 +284,14 @@ send: async () => {
     const cut = schema.indexOf('-- Sent mail.'); assert.ok(cut > 0);
     writeFileSync(old, schema.slice(0, cut) + schema.slice(schema.indexOf('-- Wrong password tries')));
     d1('--file', old);
+    d1('--command', "INSERT INTO messages (id, received, addr, sender, header_from, subject, date, size) VALUES ('0123456789abcdef', '2026-01-01T00:00:00.000Z', 'old@inbox.test', 'a@b.test', 'a@b.test', 'Old', '', 3); INSERT INTO chunks VALUES ('0123456789abcdef', 0, 0, 'a: ')");
+    const key = () => JSON.parse(d1('--json', '--command', "SELECT value FROM settings WHERE name = 'cookie-key'"))[0].results[0].value, oldKey = key();
     await start(PW, 'up'); await signIn(PW);
+    await test('an old database gets the missing tables by itself and keeps its mail', async () => {
+      assert.deepEqual((await list('old@inbox.test')).map(m => m.title), ['Old']);
+      assert.deepEqual(await api('/api/sent'), []);
+      await api('/api/delete-all', { to: 'old@inbox.test' });
+    });
     await mail('shop@inbox.test', nl(`From: "Doe, Ann" <ann@sender.test>\nTo: Shop <shop@inbox.test>, "Lee, Bo" <bo@third.test>\nCc: cy@third.test, me@inbox.test, not-an-address\nReply-To: Ann Desk <desk@sender.test>\nSubject: Order\nMessage-ID: <m2@sender.test>\nIn-Reply-To: <m1@sender.test>\nReferences: <m0@sender.test>\n <m1@sender.test>\n\nWhere is it?\n`));
     const { id } = await newest('shop@inbox.test');
     await test('no key: receive-only, no Compose, no Reply, nothing can be sent', async () => {
@@ -277,16 +300,19 @@ send: async () => {
       assert.equal((await post({})).status, 503);
     });
     await stop();
-    await test('an old database is upgraded, twice, and keeps its mail', async () => {
-      const count = () => JSON.parse(d1('--json', '--command', 'SELECT (SELECT count(*) FROM messages) AS m, (SELECT count(*) FROM chunks) AS c, (SELECT sum(count) FROM inboxes) AS i'))[0].results[0], before = count();
-      d1('--file', 'schema.sql'); d1('--file', 'schema.sql');
-      assert.deepEqual(count(), before); assert.equal(before.m, 1);
+    await start(PW, 'up', 'SEND_DOMAIN:other.test', ...on); // an older setup, with the setting that is not needed any more
+    await test('SEND_DOMAIN still works: only that domain may send', async () => {
+      assert.equal((await post({})).status, 403); assert.equal((await post({ from: 'a@other.test' })).status, 200);
+      await api('/api/delete', { ids: (await sentList()).map(m => m.id) });
     });
+    await stop();
+    assert.equal(key(), oldKey); // the same key, so nobody was signed out by the update
+    d1('--command', "UPDATE settings SET value = 'older' WHERE name = 'schema'"); // the next start brings the tables up to date once more
     await start(PW, 'up', ...on);
     const counts = await api('/api/inboxes');
 
     await test('send: names, Cc, Bcc, text as HTML, template codes kept as text; kept in Sent and nowhere else', async () => {
-      assert.match(await (await get('/')).text(), /data-send="inbox\.test"/);
+      assert.match(await (await get('/')).text(), / data-send>/);
       const r = await post({ name: 'Zoë', to: '"Lee, Bo" <bo@else.test>, BO@else.test; cy@else.test', cc: 'dee@else.test', bcc: ['eve@else.test'], subject: 'Hé {{x}}', text: 'a < b\n  {{params.x}} আনা' });
       assert.equal(r.status, 200, r.error); assert.equal(r.messageId, '<ok@brevo.test>');
       const b = got.at(-1);
@@ -373,11 +399,17 @@ send: async () => {
         assert.equal((await sentList())[0].state, answer === 200 ? 'sent' : 'unsure');
       }
     });
+    await test('no mail received yet: sending explains what to do', async () => {
+      const raw = await bytes(`/api/message/${id}/eml`);
+      await api('/api/delete', { ids: [id] });
+      const r = await post({}); assert.equal(r.status, 403); assert.match(r.error, /Receive a mail first/);
+      await mail('shop@inbox.test', raw);
+    });
     await test('delete from Sent; the counts of received mail never moved', async () => {
       const ids = (await sentList()).map(m => m.id);
       assert.equal((await api('/api/delete', { ids })).deleted, ids.length);
       assert.equal((await sentList()).length, 0); assert.equal((await get(`/api/message/${ids[0]}/eml`)).status, 404);
-      assert.deepEqual(await api('/api/inboxes'), counts);
+      assert.deepEqual((await api('/api/inboxes')).map(i => [i.to, i.count]), counts.map(i => [i.to, i.count]));
       await stop();
       assert.equal(JSON.parse(d1('--json', '--command', 'SELECT count(*) AS c FROM chunks'))[0].results[0].c, 1);
     });
@@ -393,6 +425,5 @@ if (!pick) { // each group in its own process, with its own server and database
   process.exit(codes.every(c => c === 0) ? 0 : 1);
 }
 try {
-  execFileSync(cmd, [...pre, 'd1', 'execute', 'email_inbox', '--local', '--persist-to', join(dir, 'db'), '--file', 'schema.sql'], { stdio: process.env.VERBOSE ? 'inherit' : 'ignore' });
   await GROUPS[pick]();
 } finally { await stop(); rmSync(dir, { recursive: true, force: true }); }

@@ -4,8 +4,9 @@ import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { env, waitUntil } from 'cloudflare:workers';
 import APP_JS from './app.js';
+import SCHEMA from './schema.sql';
 
-const DB = env.DB, TZ = env.TIMEZONE || 'UTC', DAY30 = 30 * 86400;
+const DB = env.DB, DAY30 = 30 * 86400;
 const MAX = 25 * 1024 * 1024; // Cloudflare Email Routing's own limit
 const CHUNK = 900000; // bytes per row. A byte over 127 takes two in the database, so a row stays under D1's 2 MB
 const SMALL = 64 * 1024; // mails up to this size are parsed in memory; for bigger ones D1 does the searching
@@ -18,8 +19,23 @@ const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b)); // constant-time 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hex = s => /^[0-9a-f]+$/.test(s);
 
-// ---- Saving mail. This runs when mail arrives, so it does almost nothing: the raw mail goes to D1 as it is.
 const retry = async f => { for (let i = 1; ; i++) try { return await f(); } catch (e) { if (i === 3) throw e; await new Promise(r => setTimeout(r, 200 * i)); } };
+
+// ---- The database tables, from schema.sql. Made or updated before the first mail or page needs them.
+// The database remembers which schema.sql it has, so a started Worker reads one row once, and nothing after that.
+let tablesOk = false;
+async function tables() {
+  if (tablesOk) return;
+  const version = sha(SCHEMA).toString('hex');
+  const [have] = await rows("SELECT value FROM settings WHERE name = 'schema'").catch(() => []); // no tables yet
+  if (have?.value !== version) { // one transaction: all of it or nothing
+    const all = SCHEMA.replace(/^--.*$/gm, '').trim().split(/;\s*\n(?=[A-Z])(?!END)/);
+    await DB.batch([...all.map(q => DB.prepare(q)), sql("INSERT OR REPLACE INTO settings VALUES ('schema', ?)", version)]);
+  }
+  tablesOk = true;
+}
+
+// ---- Saving mail. This runs when mail arrives, so it does almost nothing: the raw mail goes to D1 as it is.
 // m: { id, received, from, to, headerFrom, subject, date, starred }. Throws if the mail is not safely stored.
 // The message row is written last, in one transaction with the last piece, so a half-saved mail is never listed.
 // last: the statement to run there instead, for a mail that is not a received one.
@@ -56,6 +72,7 @@ async function email(message) {
   const h = message.headers;
   // If saving fails this throws. Cloudflare then answers with a temporary error: the sender's server tries again later,
   // and tells the sender if it never works. So no mail is lost silently.
+  await retry(tables);
   await save({ id: crypto.randomBytes(8).toString('hex'), received: new Date().toISOString(), from: message.from, to: message.to.trim().toLowerCase(),
     headerFrom: h.get('from'), subject: h.get('subject'), date: h.get('date') }, message.raw);
 }
@@ -301,25 +318,21 @@ const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => 
   thumb: a.image ? `/api/message/${m.id}/attachment/${a.n}?inline=1` : '' }));
 // Everything a list row shows, ready to print, so the page script never parses mail itself.
 const card = m => { const b = m.meta || basics(m); return { id: m.id, received: m.received, from: m.from, to: m.to, subject: m.subject, date: b.date, raw_size: m.size, starred: m.starred,
-  name: b.name, addr: b.addr, title: b.title, preview: b.preview, when: when(m.received), clips: attachmentsOf(m).length, ready: !!m.meta,
+  name: b.name, addr: b.addr, title: b.title, preview: b.preview, clips: attachmentsOf(m).length, ready: !!m.meta,
   ...(m.state && { sent: true, state: m.state === 'sending' && m.received < cutOff() ? 'unsure' : m.state }) }; };
 
-// Dates. The list shows 19:05 for today, "Dec 7" otherwise. The reader shows "Dec 7, 19:05"; the full date is the hover text.
-const fmt = (lang, o) => { const f = new Intl.DateTimeFormat(lang, { timeZone: TZ, ...o }); return t => f.format(t); };
-const hm = fmt('en-GB', { hour: '2-digit', minute: '2-digit' }), day = fmt('en-GB', { day: 'numeric', month: 'numeric', year: 'numeric' }), year = fmt('en-GB', { year: 'numeric' });
-const md = fmt('en-US', { month: 'short', day: 'numeric' }), mdy = fmt('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), long = fmt('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-const when = d => { const t = new Date(d), now = new Date(); return day(t) === day(now) ? hm(t) : year(t) === year(now) ? md(t) : mdy(t); };
-// The time the mail was sent (its Date header), else when it arrived.
-const sentAt = m => new Date(isNaN(new Date(m.meta.date || NaN)) ? m.received : m.meta.date);
-
-// ---- Sending mail, through Brevo. Off until the secrets BREVO_API_KEY and SEND_DOMAIN are both set.
-const BREVO_KEY = (env.BREVO_API_KEY || '').trim(), DOMAIN = (env.SEND_DOMAIN || '').trim().toLowerCase().replace(/^@/, ''), CAN_SEND = !!(BREVO_KEY && DOMAIN);
+// ---- Sending mail, through Brevo. Off until the secret BREVO_API_KEY is set.
+const BREVO_KEY = (env.BREVO_API_KEY || '').trim(), CAN_SEND = !!BREVO_KEY;
 const FILES_MAX = 5 * 1024 * 1024; // all files of one mail. Brevo takes 20 MB, but encoding that much costs far more than the free plan's 10 ms
 const TEXT_MAX = 500000, PEOPLE_MAX = 99; // 99 is Brevo's limit
 const cutOff = () => new Date(Date.now() - 120000).toISOString(); // "sending" for longer than this: the Worker was cut off, so nobody knows
 const EMAIL = /^(?=.{3,254}$)[\w.!#$%&'*+/=?^`{|}~-]{1,64}@(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d][a-z\d-]{0,61}[a-z\d]$/i;
 const CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/; // line breaks and the like, which could add a header
-const ours = a => a.toLowerCase().endsWith('@' + DOMAIN);
+const domainOf = a => a.toLowerCase().split('@').pop();
+// Our own domains: those that mail came in for. Cloudflare only hands over mail for domains in the owner's account.
+// Older setups named one domain in SEND_DOMAIN; then only that one counts.
+const ONLY = (env.SEND_DOMAIN || '').trim().toLowerCase().replace(/^@/, '');
+const ourDomains = async () => (ONLY ? [ONLY] : [...new Set((await rows('SELECT addr FROM inboxes')).map(r => domainOf(r.addr)))]);
 
 // 'Ann <a@x.test>, "Doe, Bob" <b@x.test>' -> [{ name, addr }], and back.
 const people = s => (unfold(String(s || '')).slice(0, 20000).match(/(?:"(?:[^"\\]|\\.)*"|<[^<>]*>|[^,;"<])+/g) || []).filter(x => x.trim())
@@ -329,7 +342,8 @@ const uniq = list => [...new Map(list.map(x => [x.addr.toLowerCase(), x]).revers
 
 const headersOf = async (id, size) => headers(splitHead(await slice(id, 0, Math.min(size, 4 * SMALL))).head);
 // What Reply and Reply all fill in. Every address on our domain is the owner, so Reply all leaves those out.
-function replyTo(m, h) {
+async function replyTo(m, h) {
+  const domains = await ourDomains(), ours = a => domains.includes(domainOf(a));
   const good = v => uniq(people(v).filter(x => EMAIL.test(x.addr) && !CONTROL.test(x.name))), b = m.meta;
   let to = good(h['reply-to']);
   if (!to.length) to = [{ name: b.name, addr: b.addr }].filter(x => EMAIL.test(x.addr));
@@ -363,7 +377,8 @@ async function compose(j) {
   }));
   const from = list('from', 'From'), to = list('to', 'To'), cc = list('cc', 'Cc'), bcc = list('bcc', 'Bcc'), subject = str('subject', 'Subject'), name = str('name', 'Your name');
   if (from.length !== 1) throw new Bad(400, 'From: write one address.');
-  if (!ours(from[0].addr)) throw new Bad(403, `From must be an address on ${DOMAIN}.`);
+  const domains = await ourDomains();
+  if (!domains.includes(domainOf(from[0].addr))) throw new Bad(403, domains.length ? `From must be an address on ${domains.join(' or ')}.` : 'Receive a mail first: that is how the inbox learns which domain is yours.');
   if (name) from[0].name = Array.from(name).slice(0, 70).join('');
   if (!to.length) throw new Bad(400, 'To: write at least one address.');
   if (to.length + cc.length + bcc.length > PEOPLE_MAX) throw new Bad(400, `At most ${PEOPLE_MAX} people per mail.`);
@@ -410,7 +425,7 @@ const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'i
 // { id, from, name, to, cc, bcc, subject, text, attachments: [{ name, content }], reply, again }
 // id is chosen by the page, once per mail: the same id never sends twice, however often it comes in.
 async function sendMail(req, q, url) {
-  if (!CAN_SEND) throw new Bad(503, 'Sending is not set up. It needs the secrets BREVO_API_KEY and SEND_DOMAIN.');
+  if (!CAN_SEND) throw new Bad(503, 'Sending is not set up. It needs the secret BREVO_API_KEY.');
   const j = await jsonBody(req, 12 * 1024 * 1024), id = j.id === undefined ? crypto.randomBytes(16).toString('hex') : String(j.id).replaceAll('-', '').toLowerCase();
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Bad(400, 'id must be a UUID.');
   const job = deliver(id, await compose(j), j.again === true, url);
@@ -663,8 +678,8 @@ ${msg ? `<div class="uk-alert uk-alert-destructive mt-4" role="alert"><p class="
 <button class="uk-btn uk-btn-primary w-full mt-4" type="submit">Log in</button></form></main>`;
 const SETUP = `<main class="center"><div class="login-top">${THEME_BTN}</div><div class="uk-card uk-card-default uk-card-body card-narrow"><span class="logo logo-lg">${I.mail}</span>
 <h1 class="login-title">Set STARTUP_PASSWORD</h1><p class="m-0 mt-4">This inbox is locked until it has a password. New mail is still being saved.</p>
-<p class="m-0 mt-4">In the project folder, run this and type the password you want:</p>
-<p class="m-0 mt-2"><code>npx wrangler secret put STARTUP_PASSWORD</code></p><p class="uk-text-meta m-0 mt-4">Then reload this page.</p></div></main>`;
+<p class="m-0 mt-4">In the Cloudflare dashboard, open <b>Workers &amp; Pages</b>, then this Worker, then <b>Settings</b>. Under <b>Variables and Secrets</b>, add a <b>Secret</b> named <code>STARTUP_PASSWORD</code>, type the password you want as its value, and press <b>Deploy</b>.</p>
+<p class="uk-text-meta m-0 mt-4">Then reload this page.</p></div></main>`;
 // The window to write a mail in; app.js opens and fills it.
 const field = (name, label, attrs = '', more = '') => `<div class="cf"${/^b?cc$/.test(name) ? ' hidden' : ''}><label for="c-${name}">${label}</label><input class="uk-input" id="c-${name}" name="${name}" autocomplete="off" ${attrs}>${more}</div>`;
 const COMPOSE = `<dialog class="compose" aria-labelledby="c-title"><form method="dialog" novalidate>
@@ -681,7 +696,7 @@ ${field('subject', 'Subject', 'maxlength="500" required')}
 <button type="button" class="uk-btn uk-btn-ghost c-discard">Discard</button></div></form></dialog>`;
 // The app page is empty; app.js fills it from the JSON API.
 const APP = `<input id="menu" class="menu-check" type="checkbox"><label for="menu" class="scrim"></label>
-<div class="app loading"${CAN_SEND ? ` data-send="${esc(DOMAIN)}"` : ''}>
+<div class="app loading"${CAN_SEND ? ' data-send' : ''}>
 <div class="topbar"><label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu">${I.menu}</label><span class="title">Inbox</span>${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon compose-btn" aria-label="Compose" title="Compose">${I.pen}</button>` : ''}${THEME_BTN}</div>
 <aside class="side">
 <div class="brand"><span class="logo">${I.mail}</span><span>Inbox</span><span class="sp"></span>${THEME_BTN}<label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon close-btn" aria-label="Close menu">${I.x}</label></div>
@@ -795,9 +810,9 @@ async function apiGet(p, q) {
     const inline = a.image && q.get('inline') === '1', type = SAFE.test(a.type) ? a.type : 'application/octet-stream'; // anything else is sent as bytes, never as a page
     return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name) });
   }
-  const t = sentAt(m), body = tidy(x.text ? await bodyText(src, x.text) : x.html ? htmlText(await bodyText(src, x.html)) : '');
+  const body = tidy(x.text ? await bodyText(src, x.text) : x.html ? htmlText(await bodyText(src, x.html)) : '');
   const h = m.state || CAN_SEND ? await headersOf(id, m.size) : {};
-  return json(200, { ...card(m), ...(m.state ? { cc: words(h.cc), bcc: words(h.bcc) } : CAN_SEND && { reply: replyTo(m, h) }), full: long(t), stamp: md(t) + ', ' + hm(t), body, attachments: attachmentsOf(m),
+  return json(200, { ...card(m), ...(m.state ? { cc: words(h.cc), bcc: words(h.bcc) } : CAN_SEND && { reply: await replyTo(m, h) }), body, attachments: attachmentsOf(m),
     htmlUrl: x.html ? `/api/message/${id}/html` : '', remote: x.remote, unreadable: !!x.unreadable });
 }
 
@@ -825,8 +840,9 @@ function mailDoc(html, atts, id) {
 async function handle(req) {
   const url = new URL(req.url), p = url.pathname, get = req.method === 'GET', isApi = p.startsWith('/api/');
   if (!env.STARTUP_PASSWORD?.trim()) return send(503, page('Set STARTUP_PASSWORD', SETUP));
-  if (p === '/login' && req.method === 'POST') return login(req);
   if (p === '/logout') return send(303, '', 'text/plain', cookie('', 0));
+  await retry(tables);
+  if (p === '/login' && req.method === 'POST') return login(req);
   if (!(isApi && keyOk(req)) && !await cookieOk(req)) return isApi ? json(401, { error: 'unauthorized' }) : send(p === '/' ? 200 : 401, page('Login', loginForm('')));
   if (API_POST[p]) {
     if (get) return json(405, { error: 'method' });

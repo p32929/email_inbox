@@ -1,4 +1,5 @@
--- Database for email_inbox. Safe to run again: it only creates what is missing.
+-- Database for email_inbox. The Worker runs this file by itself; nobody has to. It only creates what is missing.
+-- For the Worker: every statement starts at the left edge, and the lines inside a trigger are indented.
 
 -- One row per mail. `meta` is what the parser found (names, preview, where each part starts and ends); it is empty until
 -- the mail is first listed or opened. To read every mail again after a parser change: UPDATE messages SET meta=NULL, tries=0;
