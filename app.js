@@ -1,12 +1,12 @@
 // Inbox page script: moves between addresses, messages, Starred and actions without reloading the page.
 // It reads the same JSON API as the rest of the site. Text from the server goes through esc() before it is put on the page.
-// Without this script the links and forms still work as normal page loads.
 (function () {
   'use strict';
   var app = document.querySelector('.app');
   if (!app) return; // the login page has no app
   var side = app.querySelector('.side'), listPane = app.querySelector('.list-pane'), readerPane = app.querySelector('.reader-pane');
-  var state = { to: '', starred: false, id: '' }; // what is on screen now
+  var state = { to: '', starred: false, all: false, id: '' }; // what is on screen now
+  var pages = 1, unready = false; // pages of 200 in the list; unready: some rows still wait for their preview
   var ibs = [], starredList = []; // addresses and starred messages, as last loaded
   var seq = 0; // each navigation takes a number; answers to older ones are dropped
   var STAR = 'M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2-4.6-4.4 6.3-.9z';
@@ -38,22 +38,32 @@
     });
   }
 
-  // URLs look like the server's: /?to=ADDRESS, /?starred=1, and &id=MESSAGE on top of either.
+  // URLs: /?to=ADDRESS, /?all=1 or /?starred=1, and &id=MESSAGE on top of any.
   function fromUrl(href) {
     var p = new URL(href, location.href).searchParams;
-    return { to: (p.get('to') || '').toLowerCase(), starred: p.get('starred') === '1', id: p.get('id') || '', images: p.get('images') === '1' };
+    return { to: (p.get('to') || '').toLowerCase(), starred: p.get('starred') === '1', all: p.get('all') === '1', id: p.get('id') || '', images: p.get('images') === '1' };
   }
   function toUrl(s) {
     var q = [];
-    if (s.starred) q.push('starred=1'); else if (s.to) q.push('to=' + encodeURIComponent(s.to));
+    if (s.starred) q.push('starred=1'); else if (s.all) q.push('all=1'); else if (s.to) q.push('to=' + encodeURIComponent(s.to));
     if (s.id) q.push('id=' + encodeURIComponent(s.id));
     if (s.id && s.images) q.push('images=1');
     return '/' + (q.length ? '?' + q.join('&') : '');
+  }
+  function here(id, images) { return toUrl({ to: state.to, starred: state.starred, all: state.all, id: id, images: images }); } // a message in the list on screen, or the list itself
+  // The list of a view, newest first, as many pages as are open.
+  function loadList(s) {
+    if (s.starred) return api('/api/starred');
+    if (!s.to && !s.all) return Promise.resolve([]);
+    var get = [];
+    for (var i = 0; i < pages; i++) get.push(api('/api/messages?limit=200&offset=' + i * 200 + (s.all ? '' : '&to=' + encodeURIComponent(s.to))));
+    return Promise.all(get).then(function (r) { return [].concat.apply([], r); });
   }
 
   // Load one view and paint it. mode: 'push' (new history entry), 'replace', or 'none' (already there, or the back button).
   function show(href, mode) {
     var s = fromUrl(href), my = ++seq;
+    if (s.all !== state.all || s.starred !== state.starred || (s.to && s.to !== state.to)) pages = 1; // another list
     if (mode === 'push' && href !== location.pathname + location.search) history.pushState(null, '', href);
     else if (mode === 'replace') history.replaceState(null, '', href);
     var menu = document.getElementById('menu'); if (menu) menu.checked = false; // close the phone menu
@@ -63,13 +73,12 @@
       if (my !== seq) return;
       var open = r[2] && !r[2].missing ? r[2] : null;
       if (open) s.to = open.to; // an open message keeps its address highlighted
-      else if (!s.to && !s.starred && r[0].length) s.to = r[0][0].to; // open the newest address by default
+      else if (!s.to && !s.starred && !s.all && r[0].length) s.to = r[0][0].to; // open the newest address by default
       s.id = open ? open.id : '';
       ibs = r[0]; starredList = r[1]; state = s;
-      var needList = !s.starred && s.to;
-      return (needList ? api('/api/messages?to=' + encodeURIComponent(s.to) + '&limit=200') : Promise.resolve([])).then(function (items) {
+      return (s.starred ? Promise.resolve(starredList) : loadList(s)).then(function (items) {
         if (my !== seq) return;
-        paint(s.starred ? starredList : items, open, !!(r[2] && r[2].missing));
+        paint(items, open, !!(r[2] && r[2].missing));
       });
     }).catch(function (e) { if (my === seq) showError(e.message); });
   }
@@ -78,18 +87,49 @@
     app.classList.remove('loading');
     app.classList.toggle('is-open', !!open);
     side.querySelector('.side-nav').innerHTML = sideNav();
-    listPane.innerHTML = listHtml(items, open ? open.id : '');
+    drawList(items);
     readerPane.innerHTML = open ? readerHtml(open) : missing ? '<div class="empty-reader"><div><p class="m-0">No such message.</p></div></div>' : '<div class="empty-reader"><div>' + I.mail + '<p class="m-0">Select a message to read.</p></div></div>';
     readerPane.scrollTop = 0;
   }
 
-  // Starred link and address links, with counts. Same markup as the server's side menu.
+  // Draw the list, keeping its scroll place and ticked boxes when it is the same list.
+  var drawn = '';
+  function drawList(items) {
+    var key = here(''), ul = listPane.querySelector('.msgs'), top = ul && drawn === key ? ul.scrollTop : 0, ticked = drawn === key ? checkedIds() : [];
+    unready = items.some(function (m) { return !m.ready; });
+    listPane.innerHTML = listHtml(items, state.id);
+    drawn = key;
+    listPane.querySelectorAll('input[name=ids]').forEach(function (i) { i.checked = ticked.indexOf(i.value) >= 0; });
+    ul = listPane.querySelector('.msgs'); if (ul) ul.scrollTop = top;
+    if (unready) setTimeout(poll, 700);
+  }
+  // New mail shows up by itself: ask for the address counts, and redraw the side menu and the list only if something changed.
+  // The open message is left alone. Skipped while the tab is hidden or a delete waits for an answer.
+  function poll() {
+    if (document.hidden || pending || app.classList.contains('loading')) return;
+    var my = seq;
+    api('/api/inboxes').then(function (r) {
+      if (my !== seq || (!unready && JSON.stringify(r) === JSON.stringify(ibs))) return;
+      if (!state.to && !state.all && !state.starred) return show('/', 'none'); // the first mail ever
+      return loadList(state).then(function (items) {
+        if (my !== seq || pending) return;
+        ibs = r; if (state.starred) starredList = items;
+        side.querySelector('.side-nav').innerHTML = sideNav();
+        drawList(items);
+      });
+    }).catch(function () {}); // no connection: try again next time
+  }
+  setInterval(poll, 20000);
+  document.addEventListener('visibilitychange', poll);
+
+  // All mail, Starred and one link per address, with counts.
   function sideNav() {
     var s = state;
-    return '<ul class="uk-nav uk-nav-default"><li' + (s.starred ? ' class="uk-active"' : '') + '><a href="/?starred=1"' + (s.starred ? ' aria-current="page"' : '') + '>' + starIco(true) + '<span class="txt">Starred</span><span class="uk-badge uk-badge-secondary">' + starredList.length + '</span></a></li></ul>' +
+    return '<ul class="uk-nav uk-nav-default"><li' + (s.starred ? ' class="uk-active"' : '') + '><a href="/?starred=1"' + (s.starred ? ' aria-current="page"' : '') + '>' + starIco(true) + '<span class="txt">Starred</span><span class="uk-badge uk-badge-secondary">' + starredList.length + '</span></a></li>' +
+      '<li' + (s.all ? ' class="uk-active"' : '') + '><a href="/?all=1"' + (s.all ? ' aria-current="page"' : '') + '>' + I.mail + '<span class="txt">All mail</span><span class="uk-badge uk-badge-secondary">' + ibs.reduce(function (n, i) { return n + i.count; }, 0) + '</span></a></li></ul>' +
       '<div class="side-label">Addresses</div>' +
       (ibs.length ? '<ul class="uk-nav uk-nav-default">' + ibs.map(function (i) {
-        var on = !s.starred && i.to === s.to;
+        var on = !s.starred && !s.all && i.to === s.to;
         return '<li' + (on ? ' class="uk-active"' : '') + '><a href="' + esc('/?to=' + encodeURIComponent(i.to)) + '"' + (on ? ' aria-current="page"' : '') + '><span class="txt">' + esc(i.to) + '</span><span class="uk-badge uk-badge-secondary">' + i.count + '</span></a></li>';
       }).join('') + '</ul>' : '<p class="uk-text-meta m-0">No addresses yet.</p>');
   }
@@ -100,26 +140,27 @@
   }
 
   function listHtml(items, openId) {
-    var s = state, starredMode = s.starred;
-    if (!s.to && !starredMode) return '<div class="pane-head"><h2>Inbox</h2></div><div class="empty">No addresses yet. Mail sent to your addresses will show up here.</div>';
-    var head = '<div class="pane-head"><h2>' + esc(starredMode ? 'Starred' : s.to) + '</h2><span class="uk-text-meta">' + plural(items.length, 'message') + '</span></div>';
-    if (!items.length) return head + '<div class="empty">' + (starredMode ? 'No starred messages yet. Press the star on a message to add it here.' : 'No messages for ' + esc(s.to) + ' yet.') + '</div>';
+    var s = state, starredMode = s.starred, mixed = s.starred || s.all; // mixed: mail of several addresses
+    var ib = ibs.filter(function (i) { return s.all || i.to === s.to; }), total = starredMode ? items.length : ib.reduce(function (n, i) { return n + i.count; }, 0);
+    if (!s.to && !mixed) return '<div class="pane-head"><h2>Inbox</h2></div><div class="empty">No addresses yet. Mail sent to your addresses will show up here.</div>';
+    var head = '<div class="pane-head"><h2>' + esc(starredMode ? 'Starred' : s.all ? 'All mail' : s.to) + '</h2><span class="uk-text-meta">' + plural(total, 'message') + '</span></div>';
+    if (!items.length) return head + '<div class="empty">' + (starredMode ? 'No starred messages yet. Press the star on a message to add it here.' : s.all ? 'No mail yet.' : 'No messages for ' + esc(s.to) + ' yet.') + '</div>';
     var rows = items.map(function (m) {
       var cur = m.id === openId;
       return '<li class="mrow' + (cur ? ' current' : '') + '"><div class="mcol"><input class="uk-checkbox" type="checkbox" name="ids" value="' + esc(m.id) + '" aria-label="Select message">' + starBtn(m.id, m.starred) + '</div>' +
-        '<a class="mlink" href="' + esc(toUrl({ to: s.to, starred: starredMode, id: m.id })) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(m.when) + '</time></span></div>' +
+        '<a class="mlink" href="' + esc(here(m.id)) + '"' + (cur ? ' aria-current="true"' : '') + '><div class="row-top"><span class="sender">' + esc(m.name || m.addr) + '</span><span class="row-right">' + clipBadge(m) + '<time class="time">' + esc(m.when) + '</time></span></div>' +
         '<div class="subj">' + esc(m.title || '(no subject)') + '</div><div class="prev">' + esc(m.preview) + '</div>' +
-        (starredMode ? '<div class="addr-line">' + esc(m.to) + '</div>' : '') + '</a></li>';
+        (mixed ? '<div class="addr-line">' + esc(m.to) + '</div>' : '') + '</a></li>';
     }).join('');
     return head + '<form method="post" action="/confirm" class="list-form"><div class="toolbar">' +
       '<label class="check-all"><input class="uk-checkbox" type="checkbox" name="all" value="1"><span>Select all</span></label>' +
       '<div class="sel-bar"><button class="uk-btn uk-btn-destructive uk-btn-sm" type="button" name="op" value="delete">Delete selected</button></div>' +
-      (starredMode ? '' : '<button class="uk-btn uk-btn-secondary uk-btn-sm delete-all" type="button" name="op" value="all">Delete all</button>') +
-      '</div><ul class="uk-list msgs">' + rows + '</ul></form>';
+      (mixed ? '' : '<button class="uk-btn uk-btn-secondary uk-btn-sm delete-all" type="button" name="op" value="all">Delete all</button>') +
+      '</div><ul class="uk-list msgs">' + rows + (items.length < total ? '<li class="empty"><button class="uk-btn uk-btn-secondary uk-btn-sm older" type="button">Show older messages</button></li>' : '') + '</ul></form>';
   }
 
   function clipBadge(m) { return m.clips ? '<span class="clip" title="' + esc(plural(m.clips, 'attachment')) + '">' + I.clip + '<span>' + m.clips + '</span></span>' : ''; }
-  // Attachments under the mail: a card with a picture for images, a chip for other files. Same markup as the server draws.
+  // Attachments under the mail: a card with a picture for images, a chip for other files.
   function attachHtml(list) {
     if (!list || !list.length) return '';
     return '<div class="atts"><div class="atts-head">' + I.clip + '<span>' + esc(plural(list.length, 'attachment')) + '</span></div><div class="att-list">' +
@@ -128,7 +169,7 @@
         return '<a class="att" href="' + esc(a.url) + '" download title="' + esc(a.name) + '"><span class="att-ico">' + I.file + (a.ext ? '<span class="att-ext">' + esc(a.ext) + '</span>' : '') + '</span><span class="att-txt"><span class="att-name">' + esc(a.name) + '</span><span class="att-size">' + esc(a.sizeText) + '</span></span></a>';
       }).join('') + '</div></div>';
   }
-  // The three-dot menu (Popover API, no script needed to open it). Same markup as the server draws.
+  // The three-dot menu (Popover API, no script needed to open it).
   function moreBtn(id) {
     var u = '/api/message/' + encodeURIComponent(id);
     return '<button class="uk-btn uk-btn-ghost uk-btn-icon uk-btn-sm more-btn" type="button" popovertarget="more-menu" aria-label="More options" title="More options">' + I.more + '</button>' +
@@ -136,9 +177,9 @@
   }
 
   function readerHtml(m) {
-    var s = state, name = m.name || m.addr, back = toUrl({ to: s.to, starred: s.starred });
+    var s = state, name = m.name || m.addr, back = here('');
     var frame = m.htmlUrl ? '<iframe class="mail-frame" title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer" src="' + esc(m.htmlUrl + (s.images ? '?images=1' : '')) + '"></iframe>' : '<div class="body">' + esc(m.body || '(empty message)') + '</div>';
-    var imgs = m.htmlUrl && m.remote && !s.images ? '<div class="img-bar"><span>Images are hidden to protect your privacy.</span><a class="uk-btn uk-btn-secondary uk-btn-sm" href="' + esc(toUrl({ to: s.to, starred: s.starred, id: m.id, images: true })) + '">Show images</a></div>' : '';
+    var imgs = m.htmlUrl && m.remote && !s.images ? '<div class="img-bar"><span>Images are hidden to protect your privacy.</span><a class="uk-btn uk-btn-secondary uk-btn-sm" href="' + esc(here(m.id, true)) + '">Show images</a></div>' : '';
     return '<article class="reader"><div class="reader-bar">' +
       '<a class="uk-btn uk-btn-ghost uk-btn-sm reader-back" href="' + esc(back) + '">' + I.back + '<span>Back</span></a><span class="sp"></span>' +
       starBtn(m.id, m.starred) +
@@ -148,7 +189,7 @@
       '<div class="from"><span class="uk-avatar uk-avatar-rounded avatar" style="background:' + avatarBg(name) + '">' + esc(name.trim().charAt(0).toUpperCase() || '?') + '</span>' +
       '<div class="from-main"><div class="fline">' + (m.name ? '<span class="fname">' + esc(m.name) + '</span> <span class="fmeta">&lt;' + esc(m.addr) + '&gt;</span>' : '<span class="fname">' + esc(m.addr) + '</span>') + '</div><div class="fmeta">to ' + esc(m.to) + '</div></div>' +
       '<time class="fdate" title="' + esc(m.full) + '">' + esc(m.stamp) + '</time></div>' +
-      imgs + frame + attachHtml(m.attachments) + '</div></article>';
+      (m.unreadable ? '<div class="img-bar"><span>This mail could not be read properly. Its source is below; <a href="/api/message/' + esc(m.id) + '/original" target="_blank" rel="noopener">Show original</a> has all of it.</span></div>' : '') + imgs + frame + attachHtml(m.attachments) + '</div></article>';
   }
 
   // Small alerts placed under the pane heading (or the reader bar).
@@ -179,7 +220,7 @@
     api(isAll ? '/api/delete-all' : '/api/delete', p.body).then(function () {
       // If the open message was deleted, go to its list. Otherwise redraw the same view.
       var gone = isAll ? !!state.id : ids.indexOf(state.id) >= 0;
-      if (gone) show(toUrl({ to: state.to, starred: state.starred }), 'replace');
+      if (gone) show(here(''), 'replace');
       else show(toUrl(state), 'none');
     }).catch(function (e) { showError(e.message); });
   }
@@ -221,7 +262,6 @@
   // A new mail frame (or a reload with pictures) finishes loading: measure it again.
   document.addEventListener('load', function (e) { if (e.target.classList && e.target.classList.contains('mail-frame')) watchFrame(e.target); }, true);
   window.addEventListener('resize', function () { document.querySelectorAll('.mail-frame').forEach(fitFrame); });
-  document.querySelectorAll('.mail-frame').forEach(watchFrame); // the frame on the first page load
 
   // One place for every click inside the app.
   app.addEventListener('click', function (e) {
@@ -231,6 +271,7 @@
     }
     if (!b) return;
     if (b.classList.contains('star')) { e.preventDefault(); toggleStar(b); return; }
+    if (b.classList.contains('older')) { e.preventDefault(); pages++; show(toUrl(state), 'none'); return; }
     if (b.classList.contains('reader-delete')) { e.preventDefault(); askDelete(readerPane, 'Delete this message?', { ids: [state.id] }); return; }
     if (b.classList.contains('confirm-yes')) { e.preventDefault(); runPending(); return; }
     if (b.classList.contains('confirm-no')) { e.preventDefault(); clearPending(); return; }
@@ -248,4 +289,5 @@
   });
   // Back and forward buttons: draw the view for the address bar.
   window.addEventListener('popstate', function () { show(location.href, 'none'); });
+  show(location.href, 'none'); // the first view
 })();

@@ -8,3 +8,12 @@ messages.jsonl.*
 *.log
 checks/
 .DS_Store
+tunnel-credentials.json
+cloudflared.yml
+*.pem
+cloudflare-deploy-token
+.wrangler/
+.dev.vars*
+.env*
+node_modules/
+*.eml
