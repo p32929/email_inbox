@@ -95,3 +95,4 @@ Type a password in `.dev.vars` first. `node test.mjs` runs the tests; they never
 | `.dev.vars.example` | Tells the Deploy button to ask for the password |
 | `import.mjs` | Imports old mail |
 | `test.mjs` | The tests |
+| `SKILL.md` | Setup steps for AI agents |

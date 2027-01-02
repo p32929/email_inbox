@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `SKILL.md`: setup steps an AI agent can follow from start to finish, with a prompt to copy in the README.
 - Look at an attached file without downloading it: press its name. Pictures, PDFs, text (also Markdown, CSV, JSON, logs, and the source of HTML and SVG), sound and video open in a window. Other kinds say so and offer the download. Nothing is downloaded unless you press the download button.
 
 ### Changed
