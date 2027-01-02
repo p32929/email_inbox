@@ -312,9 +312,21 @@ const loadFrom = async (table, where, ...v) => ready((await rows(`SELECT ${COLS}
 const load = (where, ...v) => loadFrom('messages', where, ...v);
 const tableOf = id => (id.length === 32 ? 'sent' : 'messages'); // the ids of sent mail are longer
 
+// How the reader can show a file inside the page: kind is image, pdf, audio, video, text, or '' (download only).
+// Many mails call everything application/octet-stream, so the name counts then. SVG and HTML are only ever text.
+const BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
+  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+const TEXT_EXT = /^(txt|text|md|markdown|csv|tsv|json|log|xml|ya?ml|toml|ini|conf|js|mjs|ts|jsx|tsx|css|html?|svg|py|rb|go|rs|java|c|h|cpp|sh|sql|php|swift|kt|diff|patch|ics|vcf)$/;
+const extOf = name => (/\.([A-Za-z0-9]{1,8})$/.exec(name) || [, ''])[1].toLowerCase();
+function viewAs(a) {
+  const ext = extOf(a.name), mime = THUMB.includes(a.type) || /^(application\/pdf$|audio\/|video\/)/.test(a.type) ? a.type : BY_EXT[ext] || '';
+  const kind = THUMB.includes(mime) ? 'image' : mime === 'application/pdf' ? 'pdf' : /^(audio|video)\//.test(mime) ? mime.split('/')[0]
+    : /^text\/|[/+](json|xml)$/.test(a.type) || TEXT_EXT.test(ext) ? 'text' : '';
+  return { kind, mime };
+}
 // The attachments a reader shows: every part that is not the mail body, minus pictures the HTML already shows.
-const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => ({ n: a.n, name: a.name, type: a.type, size: a.size, sizeText: sizeText(a.size), image: a.image,
-  ext: (/\.([A-Za-z0-9]{1,5})$/.exec(a.name) || [, ''])[1].toUpperCase(), url: `/api/message/${m.id}/attachment/${a.n}`,
+const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => ({ n: a.n, name: a.name, type: a.type, size: a.size, sizeText: sizeText(a.size), image: a.image, ...viewAs(a),
+  url: `/api/message/${m.id}/attachment/${a.n}`,
   thumb: a.image ? `/api/message/${m.id}/attachment/${a.n}?inline=1` : '' }));
 // Everything a list row shows, ready to print, so the page script never parses mail itself.
 const card = m => { const b = m.meta || basics(m); return { id: m.id, received: m.received, from: m.from, to: m.to, subject: m.subject, date: b.date, raw_size: m.size, starred: m.starred,
@@ -488,7 +500,7 @@ const THEME_HEAD = "try{var t=localStorage.getItem('inbox-theme');if(t?t==='dark
 // Every theme button flips the mode and saves the choice.
 const THEME_TOGGLE = "document.querySelectorAll('.theme-btn').forEach(function(b){b.addEventListener('click',function(){var d=document.documentElement.classList.toggle('dark');try{localStorage.setItem('inbox-theme',d?'dark':'light')}catch(e){}})});";
 const sriHash = s => `'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`;
-const CSP = `default-src 'none'; script-src 'self' https://cdn.jsdelivr.net ${NO_LAYER_HASH} ${sriHash(THEME_HEAD)} ${sriHash(THEME_TOGGLE)}; style-src https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; form-action 'self'`;
+const CSP = `default-src 'none'; script-src 'self' https://cdn.jsdelivr.net ${NO_LAYER_HASH} ${sriHash(THEME_HEAD)} ${sriHash(THEME_TOGGLE)}; style-src https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data:; media-src blob:; frame-src 'self'; connect-src 'self'; form-action 'self'`;
 
 const send = (code, body, type = 'text/html; charset=utf-8', extra = {}) => new Response(body, { status: code, headers: { 'Content-Type': type, 'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP, ...extra } });
@@ -542,7 +554,7 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .empty-reader .ico{width:34px;height:34px;display:block;margin:0 auto 8px}
 .reader-bar{position:sticky;top:0;z-index:1}
 .sp{flex:1}
-.reader-inner{max-width:754px;margin:0 auto;padding:21px 21px 55px;box-sizing:border-box}
+.reader-inner{padding:21px 21px 55px;box-sizing:border-box}
 .reader-inner h1{margin:0 0 21px;overflow-wrap:anywhere}
 .from{display:flex;align-items:flex-start;gap:13px;margin-bottom:21px;min-width:0}
 .from-main{flex:1;min-width:0}
@@ -551,15 +563,21 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .mail-frame{display:block;width:100%;height:377px;box-sizing:border-box;background:#fff;color-scheme:light}
 .img-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 13px;margin-bottom:13px}
 .atts{margin-top:34px;padding-top:21px}
-.att-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin-top:13px}
-.att{display:flex;align-items:center;gap:8px;max-width:100%;min-width:0;padding:8px 13px 8px 8px;color:inherit;text-decoration:none;box-sizing:border-box}
-.att-ico{position:relative;display:grid;place-items:center;width:34px;height:55px;flex:none}
-.att-ext{position:absolute;left:0;right:0;bottom:3px;text-align:center;font-size:9px;font-weight:700;line-height:1}
-.att-txt{display:flex;flex-direction:column;min-width:0}
-.att-txt .att-name{max-width:233px}
-.att-img{flex-direction:column;align-items:stretch;gap:5px;width:233px;padding:8px}
-.att-thumb{display:grid;place-items:center;height:144px;overflow:hidden}
-.att-thumb img{width:100%;height:100%;object-fit:cover}
+.att-list{margin:8px 0 0;padding:0;list-style:none}
+.att{display:flex;align-items:center;gap:8px}
+.att-open{display:flex;align-items:center;gap:13px;flex:1;min-width:0;padding:8px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.att-open .att-name{flex:1}
+.att-size{flex:none;white-space:nowrap}
+.preview-box.uk-modal-dialog{width:987px;max-width:100%}
+.preview .uk-modal-header{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 21px}
+.preview .uk-modal-header h2{margin:0;flex:1;min-width:0}
+.preview .uk-modal-body{padding:13px;max-height:75vh;max-height:75dvh;overflow:auto;text-align:center}
+.preview img,.preview video{display:block;max-width:100%;max-height:calc(75dvh - 26px);margin:0 auto}
+.preview audio{display:block;width:100%}
+.preview iframe{display:block;width:100%;height:calc(75dvh - 26px);border:0}
+.preview pre{margin:0;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.618}
+.preview p{margin:0;padding:21px}
+body:has(.reader-bar .uk-dropdown.uk-open) .uk-tooltip{display:none}
 .compose-box.uk-modal-dialog{width:610px;max-width:100%}
 .compose-box form{display:flex;flex-direction:column;max-height:85vh;max-height:85dvh;margin:0}
 .compose-box .uk-modal-header{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 21px}
@@ -586,6 +604,9 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .compose-box.uk-modal-dialog{width:100%;height:100vh;height:100dvh;margin:0;border:0;border-radius:0}
 .compose-box form{height:100%;max-height:none}
 .compose input,.compose textarea{font-size:16px}
+.preview.uk-modal{padding:0}
+.preview-box.uk-modal-dialog{width:100%;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
+.preview .uk-modal-body{flex:1;min-height:0;max-height:none}
 }
 @media (min-width:1024px){
 .app{grid-template-columns:233px 377px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
@@ -602,6 +623,7 @@ const I = {
   mail: ico('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
   menu: ico('<path d="M4 6h16M4 12h16M4 18h16"/>'),
   x: ico('<path d="M18 6 6 18M6 6l12 12"/>'),
+  get: ico('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>'),
   pen: ico('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   out: ico('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'),
   sun: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 'i-sun'),
@@ -653,6 +675,10 @@ ${field('subject', 'Subject', 'maxlength="500" aria-required="true"')}
 const CONFIRM = `<div class="uk-modal confirm" data-uk-modal="stack: true"><div class="uk-modal-dialog uk-margin-auto-vertical confirm-box" aria-labelledby="confirm-title" aria-describedby="confirm-text">
 <div class="uk-modal-header"><h2 class="uk-modal-title m-0" id="confirm-title"></h2></div><div class="uk-modal-body"><p class="m-0" id="confirm-text"></p></div>
 <div class="uk-modal-footer flex justify-end gap-2"><button type="button" class="uk-btn uk-btn-default uk-modal-close confirm-no">Cancel</button><button type="button" class="uk-btn uk-btn-destructive confirm-yes"></button></div></div></div>`;
+// One window to look at an attached file; app.js fills it.
+const PREVIEW = `<div class="uk-modal preview" data-uk-modal><div class="uk-modal-dialog uk-margin-auto-vertical preview-box" aria-labelledby="p-title">
+<div class="uk-modal-header"><h2 class="uk-modal-title text-base att-name" id="p-title"></h2><a class="uk-btn uk-btn-ghost uk-btn-icon p-get" download aria-label="Download">${I.get}</a><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-modal-close" aria-label="Close preview">${I.x}</button></div>
+<div class="uk-modal-body"></div></div></div>`;
 // The side menu: a column on a wide screen, a Franken offcanvas on a phone. app.js fills .side-nav in both.
 const menu = more => `<div class="flex items-center gap-2 mb-4">${logo}<span class="text-lg font-semibold">Inbox</span><span class="sp"></span>${THEME_BTN}${more}</div>
 ${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn flex-none mb-4">${I.pen}<span class="ml-2">Compose</span></button>` : ''}<div class="side-nav mb-4"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span class="ml-2">Log out</span></a>`;
@@ -662,7 +688,7 @@ const APP = `<div class="app loading"${CAN_SEND ? ' data-send' : ''}>
 <aside class="side">${menu('')}</aside>
 <section class="list-pane border-r border-border"><noscript><div class="empty">Please turn on JavaScript to read your mail.</div></noscript></section><section class="reader-pane"></section></div>
 <div class="uk-offcanvas" id="menu" data-uk-offcanvas="overlay: true"><div class="uk-offcanvas-bar menu-bar">${menu(`<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-offcanvas-close" aria-label="Close menu">${I.x}</button>`)}</div></div>
-${CAN_SEND ? COMPOSE : ''}${CONFIRM}`;
+${CAN_SEND ? COMPOSE : ''}${PREVIEW}${CONFIRM}`;
 
 // ---- Sign-in. The cookie is signed with a random key from D1 plus the password, so a new password signs everyone out.
 let cookieKey;
@@ -769,8 +795,10 @@ async function apiGet(p, q) {
   if (n) {
     const a = x.atts[+n];
     if (!a) throw new Bad(404, 'no such attachment');
-    const inline = a.image && q.get('inline') === '1', type = SAFE.test(a.type) ? a.type : 'application/octet-stream'; // anything else is sent as bytes, never as a page
-    return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name) });
+    const v = viewAs(a), inline = q.get('inline') === '1' && (v.kind === 'image' || v.kind === 'pdf'); // only these two are ever shown by their own address
+    const type = inline ? v.mime : SAFE.test(a.type) ? a.type : 'application/octet-stream'; // anything else is sent as bytes, never as a page
+    return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name),
+      ...(inline && { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" }) });
   }
   const body = tidy(x.text ? await bodyText(src, x.text) : x.html ? htmlText(await bodyText(src, x.html)) : '');
   const h = m.state || CAN_SEND ? await headersOf(id, m.size) : {};

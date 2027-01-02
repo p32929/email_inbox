@@ -6,8 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2027-01
 
+### Added
+
+- Look at an attached file without downloading it: press its name. Pictures, PDFs, text (also Markdown, CSV, JSON, logs, and the source of HTML and SVG), sound and video open in a window. Other kinds say so and offer the download. Nothing is downloaded unless you press the download button.
+
 ### Changed
 
+- Attachments are a simple list, one file per line with its size and a download button. The picture cards are gone.
+- An open mail now uses the whole width of the reading pane. Only plain text keeps a shorter line, so it stays easy to read.
+- The "More options" tip no longer stays on screen while its menu is open.
 - The look is now Franken UI's standard theme and components. The custom colours, custom font and hand-made menus are gone.
 - Nothing from the browser pops up any more. Delete and Discard ask in a Franken window, the compose window, the three-dot menu, the address suggestions and the tooltips are Franken's, and the phone menu is a Franken side panel.
 - There is no "leave this page?" warning. A draft now keeps its attached files too, so leaving the page loses nothing.

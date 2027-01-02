@@ -103,6 +103,24 @@ mail: async () => {
     const s = await get((await newest('files@inbox.test')).attachments[0].url + '?inline=1');
     assert.equal(s.headers.get('content-type'), 'application/octet-stream'); assert.match(s.headers.get('content-disposition'), /^attachment/);
   });
+  await test('in-page preview: the kind of each file; only pictures and PDFs are ever served inline', async () => {
+    const cases = [['a.pdf', 'application/octet-stream', 'pdf', 'application/pdf', true], ['b.PNG', 'application/octet-stream', 'image', 'image/png', true],
+      ['c.mp3', 'audio/mpeg', 'audio', 'audio/mpeg', false], ['d.mp4', 'application/octet-stream', 'video', 'application/octet-stream', false],
+      ['e.html', 'text/html', 'text', 'application/octet-stream', false], ['f.svg', 'image/svg+xml', 'text', 'application/octet-stream', false],
+      ['g.json', 'application/json', 'text', 'application/octet-stream', false], ['h.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '', 'application/octet-stream', false],
+      ['i.zip', 'application/zip', '', 'application/octet-stream', false]];
+    for (const [name, type, kind, served, inline] of cases) {
+      await mail('view@inbox.test', withFile(name, name, type, '<b onclick=x()>hi</b>'));
+      const [a] = (await newest('view@inbox.test')).attachments;
+      assert.equal(a.kind, kind, name);
+      const r = await get(a.url + '?inline=1');
+      assert.equal(r.headers.get('content-type'), served, name); assert.match(r.headers.get('content-disposition'), inline ? /^inline/ : /^attachment/, name);
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
+      assert.match((await get(a.url)).headers.get('content-disposition'), /^attachment/, name); // the download address
+    }
+    const csp = (await get('/')).headers.get('content-security-policy');
+    assert.match(csp, /media-src blob:;/); assert.match(csp, /frame-src 'self';/); assert.doesNotMatch(csp, /object-src|frame-src[^;]*blob/);
+  });
   await test('broken mails are listed and "Show original" works', async () => {
     const bad = ['From: a@sender.test\r\nMessage-ID: <cut@x>\r\nSubject: Cut\r\nContent-Type: multipart/mixed; boundary=zz\r\n\r\n--zz\r\nContent-Type: text/plain\r\n\r\ncut off he',
       'From: a@sender.test\r\nMessage-ID: <nob@x>\r\nSubject: No parts\r\nContent-Type: multipart/mixed; boundary=zz\r\n\r\njust words'];

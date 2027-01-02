@@ -4,7 +4,7 @@
   'use strict';
   var app = document.querySelector('.app');
   if (!app) return; // the login page has no app
-  var offcanvas = document.getElementById('menu'), confirmBox = document.querySelector('.confirm');
+  var offcanvas = document.getElementById('menu'), confirmBox = document.querySelector('.confirm'), preview = document.querySelector('.preview');
   var listPane = app.querySelector('.list-pane'), readerPane = app.querySelector('.reader-pane');
   var state = { to: '', starred: false, all: false, sent: false, id: '' }; // what is on screen now
   var canSend = 'send' in app.dataset; // false when sending is not set up
@@ -29,6 +29,7 @@
     back: ico('<path d="M19 12H5M12 19l-7-7 7-7"/>'),
     trash: ico('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'),
     clip: ico('<path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>'),
+    get: ico('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>'),
     file: ico('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>'),
     more: ico('<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/>'),
     x: ico('<path d="M18 6 6 18M6 6l12 12"/>'),
@@ -82,6 +83,7 @@
     if (mode === 'push' && href !== location.pathname + location.search) history.pushState(null, '', href);
     else if (mode === 'replace') history.replaceState(null, '', href);
     UIkit.offcanvas(offcanvas).hide(); // close the phone menu
+    if (preview.classList.contains('uk-open')) UIkit.modal(preview).hide(); // the back button
     app.classList.add('loading');
     var openP = s.id ? api('/api/message/' + encodeURIComponent(s.id)).catch(function (e) { if (e.status === 404) return { missing: true }; throw e; }) : Promise.resolve(null);
     Promise.all([api('/api/inboxes'), api('/api/starred'), openP]).then(function (r) {
@@ -183,15 +185,75 @@
   // Nothing for a mail that was sent; a clear word for one that may not have been.
   function stateText(m) { return m.state === 'unsure' ? '<span class="uk-label uk-label-destructive">May have been sent</span> ' : m.state === 'sending' ? '<span class="uk-label">Being sent</span> ' : ''; }
   function clipBadge(m) { return m.clips ? '<span class="clip text-xs text-muted-foreground"' + tip(plural(m.clips, 'attachment')) + '>' + I.clip + '<span>' + m.clips + '</span></span>' : ''; }
-  // Attachments under the mail: a card with a picture for images, a chip for other files.
+  // Attachments under the mail, one per line: press the name to look at it here, the arrow to download it.
   function attachHtml(list) {
     if (!list || !list.length) return '';
-    return '<div class="atts border-t border-border"><div class="flex items-center gap-2 text-sm font-semibold text-muted-foreground">' + I.clip + '<span>' + esc(plural(list.length, 'attachment')) + '</span></div><div class="att-list">' +
-      list.map(function (a) {
-        if (a.image) return '<a class="att att-img uk-card" href="' + esc(a.url) + '" download' + tip(a.name) + '><span class="att-thumb bg-muted rounded-md"><img src="' + esc(a.thumb) + '" alt="" loading="lazy"></span><span class="att-name text-sm font-semibold">' + esc(a.name) + '</span><span class="text-xs text-muted-foreground">' + esc(a.sizeText) + '</span></a>';
-        return '<a class="att uk-card" href="' + esc(a.url) + '" download' + tip(a.name) + '><span class="att-ico bg-muted rounded-md text-muted-foreground">' + I.file + (a.ext ? '<span class="att-ext">' + esc(a.ext) + '</span>' : '') + '</span><span class="att-txt"><span class="att-name text-sm font-semibold">' + esc(a.name) + '</span><span class="text-xs text-muted-foreground">' + esc(a.sizeText) + '</span></span></a>';
-      }).join('') + '</div></div>';
+    return '<div class="atts border-t border-border"><div class="flex items-center gap-2 text-sm font-semibold text-muted-foreground">' + I.clip + '<span>' + esc(plural(list.length, 'attachment')) + '</span></div><ul class="att-list">' +
+      list.map(function (a, i) {
+        return '<li class="att border-b border-border"><button type="button" class="att-open" value="' + i + '" aria-haspopup="dialog">' + I.file + '<span class="att-name text-sm font-semibold">' + esc(a.name) + '</span><span class="att-size text-xs text-muted-foreground">' + esc(a.sizeText) + '</span></button>' +
+          '<a class="uk-btn uk-btn-ghost uk-btn-icon uk-btn-sm" href="' + esc(a.url) + '" download aria-label="Download ' + esc(a.name) + '">' + I.get + '</a></li>';
+      }).join('') + '</ul></div>';
   }
+
+  // The preview window. Mail files are never put on the page as markup: pictures and PDFs load from their own address,
+  // text is set as text, and sound and video play from a copy in this page (some phones cannot play them otherwise).
+  var TEXT_SHOWN = 500000, blobUrl = '', shown = 0;
+  var pbody = preview.querySelector('.uk-modal-body');
+  function openPreview(a) {
+    var my = ++shown, get = preview.querySelector('.p-get');
+    preview.querySelector('#p-title').textContent = a.name;
+    get.href = a.url; get.setAttribute('aria-label', 'Download ' + a.name);
+    function el(tag, props) { var x = document.createElement(tag); Object.assign(x, props); pbody.appendChild(x); return x; }
+    function cannot(why) {
+      pbody.textContent = '';
+      el('p', { textContent: why + ' Download it to open it (' + a.sizeText + ').' });
+      el('a', { className: 'uk-btn uk-btn-primary', href: a.url, download: '', textContent: 'Download' });
+    }
+    function failed() { if (my === shown) cannot('This file could not be shown here.'); }
+    pbody.textContent = '';
+    if (a.kind === 'image') el('img', { alt: a.name, onerror: failed, src: a.url + '?inline=1' });
+    else if (a.kind === 'pdf') {
+      if (navigator.pdfViewerEnabled === false) cannot('This browser cannot show PDF files inside a page.'); // most Android phones
+      else {
+        // iPhones and iPads show only the first page in a frame.
+        if (matchMedia('(pointer: coarse)').matches) el('a', { className: 'uk-btn uk-btn-secondary uk-btn-sm mb-2', href: a.url + '?inline=1', target: '_blank', rel: 'noopener', textContent: 'Open all pages' });
+        el('iframe', { title: '', src: a.url + '?inline=1' }).setAttribute('aria-label', a.name);
+      }
+    } else if (a.kind) {
+      el('p', { textContent: 'Loading…' });
+      fetch(a.url, { credentials: 'same-origin' }).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        return a.kind === 'text' ? firstBytes(r) : r.blob();
+      }).then(function (got) {
+        if (my !== shown) return;
+        pbody.textContent = '';
+        if (a.kind === 'text') {
+          el('pre', { textContent: new TextDecoder().decode(got.bytes), tabIndex: 0 });
+          if (got.cut) el('p', { textContent: 'Only the start is shown. Download the file for all of it.' });
+        } else {
+          blobUrl = URL.createObjectURL(new Blob([got], { type: a.mime }));
+          el(a.kind, { controls: true, playsInline: true, onerror: failed, src: blobUrl });
+        }
+      }).catch(failed);
+    } else cannot('There is no preview for this kind of file.');
+    openModal(preview, function () { return preview.querySelector('.uk-modal-close'); });
+  }
+  // The first TEXT_SHOWN bytes of an answer, so a huge log does not freeze the page.
+  function firstBytes(r) {
+    var reader = r.body.getReader(), parts = [], n = 0;
+    return (function next() {
+      return reader.read().then(function (x) {
+        if (!x.done) { parts.push(x.value); n += x.value.length; if (n <= TEXT_SHOWN) return next(); reader.cancel(); }
+        return new Blob(parts).slice(0, TEXT_SHOWN).arrayBuffer().then(function (b) { return { bytes: b, cut: n > TEXT_SHOWN }; });
+      });
+    })();
+  }
+  preview.addEventListener('hidden', function (e) {
+    if (e.target !== preview) return;
+    shown++; pbody.textContent = ''; // stops sound and video
+    if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = ''; }
+  });
+
   // The three-dot menu: a Franken dropdown, opened by the button before it.
   function moreBtn(id) {
     var u = '/api/message/' + encodeURIComponent(id);
@@ -314,6 +376,7 @@
       e.preventDefault(); show(a.getAttribute('href'), 'push'); return;
     }
     if (!b) return;
+    if (b.classList.contains('att-open')) { openPreview(reading.attachments[+b.value]); return; }
     if (b.classList.contains('compose-btn')) { openCompose('new'); return; }
     if (b.classList.contains('reply-btn')) { openCompose(b.value); return; }
     if (b.classList.contains('star')) { e.preventDefault(); toggleStar(b); return; }

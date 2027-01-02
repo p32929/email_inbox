@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer your-key" https://your-inbox.workers.dev/api/inbo
 | GET | `/api/messages?to=<address>&limit=50&offset=0` | Mail for one address, newest first. Without `to`: all mail. `limit` is at most 200 |
 | GET | `/api/message/<id>` | One mail: names, text, list of files |
 | GET | `/api/message/<id>/original` or `/eml` | The raw mail |
-| GET | `/api/message/<id>/attachment/<n>` | One attached file |
+| GET | `/api/message/<id>/attachment/<n>` | One attached file, as a download. With `?inline=1`, a picture or PDF is shown instead |
 | GET | `/api/starred` | Starred mail (the newest 200) |
 | GET | `/api/sent?limit=50&offset=0` | Mail you sent. `state` is `sent`, `sending` or `unsure` (it may have been sent) |
 | POST | `/api/send` | Send a mail, see below |
