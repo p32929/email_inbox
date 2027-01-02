@@ -571,7 +571,10 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .fline,.from-main>.fmeta,.fdate{line-height:17px}
 .avatar{width:34px;height:34px;flex:none;display:inline-grid;place-items:center}
 .body{max-width:68ch;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.618}
-.mail-frame{display:block;width:100%;height:377px;box-sizing:border-box;background:#fff;color-scheme:light}
+.mail-frame{display:block;width:100%;height:377px;box-sizing:border-box;border:0;color-scheme:light;visibility:hidden}
+.mail-frame.read{visibility:visible}
+.mail-frame.rich{background:#fff;border:1px solid hsl(var(--border));border-radius:8px}
+html.dark .mail-frame.rich{background:#111113}
 .img-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 13px;margin-bottom:13px}
 .atts{margin-top:34px;padding-top:21px}
 .att-list{margin:8px 0 0;padding:0;list-style:none}
@@ -826,6 +829,18 @@ function disposition(kind, name) {
   const ascii = n.replace(/[^\x20-\x7e]|["';]/g, '_');
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(n).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
 }
+// app.js marks the loaded mail: "plain" (no colours of its own) takes the app's colours; "rich" (designed) keeps its
+// own on white. In dark mode app.js's darker backgrounds and lighter texts apply; pictures are never touched.
+const FRAME_THEME = `html[data-kind=plain] body{padding:0;color:var(--fg);font-family:var(--font);font-size:var(--size);line-height:1.618}
+html[data-kind=plain] body,html[data-kind=plain] body *{background-color:transparent!important}
+html[data-kind=plain] [data-n]{color:var(--fg)!important}
+html[data-kind=rich]{background:#fff}
+html[data-kind=rich][data-dark]{background:#111113}
+html[data-dark] [data-f]{color:var(--f)!important}
+html[data-kind=rich][data-dark] [data-b]{background-color:var(--b)!important}
+html[data-kind=rich][data-dark] [data-g]{background-image:var(--g)!important}
+html[data-kind=rich][data-dark] [data-l]{border-color:var(--l)!important}
+html[data-kind=plain] body a[href],html[data-kind=plain] body a[href] *{color:var(--link)!important}`;
 // The mail's HTML, cleaned for the sandboxed frame: no scripts, frames, forms or on* handlers; cid: pictures point at their attachment.
 function mailDoc(html, atts, id) {
   const h = html
@@ -838,7 +853,8 @@ function mailDoc(html, atts, id) {
       return pre + (a ? `/api/message/${id}/attachment/${a.n}?inline=1` : 'about:blank');
     });
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank">
-<style>html{background:#fff}body{margin:0;padding:16px;font:15px/1.5 system-ui,-apple-system,sans-serif;color:#111;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${h}</body></html>`;
+<style>body{margin:0;padding:16px;font:15px/1.5 system-ui,-apple-system,sans-serif;color:#111;overflow-wrap:anywhere}img{max-width:100%;height:auto}
+${FRAME_THEME}</style></head><body>${h}</body></html>`;
 }
 
 async function handle(req) {

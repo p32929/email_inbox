@@ -264,7 +264,7 @@
   function replyBtn(mode, label, icon) { return '<button class="uk-btn uk-btn-ghost uk-btn-sm reply-btn" type="button" value="' + mode + '" aria-label="' + label + '"' + tip(label) + '>' + icon + '<span>' + label + '</span></button>'; }
   function readerHtml(m) {
     var s = state, name = m.name || m.addr, back = here('');
-    var frame = m.htmlUrl ? '<iframe class="mail-frame border border-border rounded-md" aria-label="Message" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer" src="' + esc(m.htmlUrl + (s.images ? '?images=1' : '')) + '"></iframe>' : '<div class="body">' + esc(m.body || '(empty message)') + '</div>';
+    var frame = m.htmlUrl ? '<iframe class="mail-frame" aria-label="Message" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer" src="' + esc(m.htmlUrl + (s.images ? '?images=1' : '')) + '"></iframe>' : '<div class="body">' + esc(m.body || '(empty message)') + '</div>';
     var imgs = m.htmlUrl && m.remote && !s.images ? '<div class="uk-alert img-bar"><span>Images are hidden to protect your privacy.</span><a class="uk-btn uk-btn-secondary uk-btn-sm" href="' + esc(here(m.id, true)) + '">Show images</a></div>' : '';
     return '<article class="reader"><div class="reader-bar bg-background border-b border-border">' +
       '<a class="uk-btn uk-btn-ghost uk-btn-sm reader-back" href="' + esc(back) + '">' + I.back + '<span>Back</span></a><span class="sp"></span>' +
@@ -347,17 +347,87 @@
     }).catch(function (e) { showError(e.message); });
   }
 
+  // Mail HTML follows the app's theme (the frame runs no scripts, so this page does it). A mail with no colours of
+  // its own looks like a plain text mail. A designed one stays as designed in light mode; in dark mode its light
+  // backgrounds turn dark and its dark text light. Pictures are left alone.
+  function rgb(c) { var m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(c); return m && { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] }; }
+  function lum(c) { return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255; }
+  function sat(c) { return Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b); }
+  function css(a, alpha) { return 'rgba(' + a.map(Math.round).join(',') + ',' + alpha + ')'; }
+  // A lighter shade of a text colour that is too dark for a dark page.
+  function lighter(c) {
+    var t = Math.max(0, ((sat(c) < 40 ? 0.85 : 0.7) - lum(c)) / (1 - lum(c)));
+    return css([c.r, c.g, c.b].map(function (v) { return v + (255 - v) * t; }), c.a);
+  }
+  // The dark version of a light background, or '' to keep it (already dark, or a strong colour such as a button).
+  function darker(c) {
+    var l = lum(c);
+    if (l <= 0.4 || (sat(c) >= 40 && l < 0.8)) return '';
+    return css([c.r, c.g, c.b].map(function (v) { return sat(c) < 40 ? Math.max(9, 24 - (255 - v)) : v * 0.18; }), c.a);
+  }
+  function mark(el, name, value) { el.setAttribute('data-' + name, ''); el.style.setProperty('--' + name, value); }
+  // Read once, before any theme colour is applied. White backgrounds and black or grey text are not "own colours".
+  function readMail(d) {
+    var root = d.documentElement, els = [d.body].concat([].slice.call(d.body.querySelectorAll('*')));
+    var styles = els.map(function (el) { return d.defaultView.getComputedStyle(el); });
+    var rich = styles.some(function (s) {
+      var bg = rgb(s.backgroundColor);
+      return s.backgroundImage !== 'none' || (bg ? bg.a > 0.1 && Math.min(bg.r, bg.g, bg.b) < 248 : s.backgroundColor !== 'transparent');
+    });
+    var onDark = new Map(); // is the background behind an element dark, once in dark mode?
+    els.forEach(function (el, i) {
+      var s = styles[i], bg = rgb(s.backgroundColor), fg = rgb(s.color), img = s.backgroundImage;
+      var dark = el === d.body ? true : onDark.get(el.parentElement);
+      if (rich) {
+        if (bg && bg.a > 0.1) { var to = darker(bg); if (to) mark(el, 'b', to); dark = !!to || lum(bg) <= 0.4; }
+        if (img.indexOf('url(') >= 0) dark = false; // text on a picture stays as designed
+        else if (img !== 'none') {
+          var changed = false, grad = img.replace(/rgba?\([^)]*\)/g, function (c) { var to = darker(rgb(c)); if (to) changed = true; return to || c; });
+          if (changed) mark(el, 'g', grad);
+          dark = changed;
+        }
+        if (parseFloat(s.borderTopWidth) || parseFloat(s.borderBottomWidth)) { var bd = rgb(s.borderTopColor); if (bd && lum(bd) > 0.6 && sat(bd) < 40) mark(el, 'l', '#3f3f46'); }
+        if (dark && fg && lum(fg) < 0.55) mark(el, 'f', lighter(fg));
+      } else if (!el.closest('a[href]')) {
+        if (!fg || sat(fg) < 40) el.setAttribute('data-n', '');
+        else mark(el, 'f', lighter(fg)); // a coloured word keeps its colour
+      }
+      onDark.set(el, dark);
+    });
+    root.setAttribute('data-kind', rich ? 'rich' : 'plain');
+  }
+  function paintMail(frame) {
+    var d; try { d = frame.contentDocument; } catch (e) { return; }
+    var root = d && d.documentElement;
+    if (!root || !root.getAttribute('data-kind')) return;
+    var text = getComputedStyle(frame.parentElement), a = frame.parentElement.appendChild(document.createElement('a'));
+    a.href = '#';
+    root.style.setProperty('--link', getComputedStyle(a).color);
+    a.remove();
+    root.style.setProperty('--fg', text.color);
+    root.style.setProperty('--font', text.fontFamily);
+    root.style.setProperty('--size', text.fontSize);
+    root.toggleAttribute('data-dark', document.documentElement.classList.contains('dark'));
+    frame.classList.toggle('rich', root.getAttribute('data-kind') === 'rich');
+    frame.classList.add('read');
+  }
+  // The theme button (or anything else) changed the mode: an open mail changes with it.
+  new MutationObserver(function () { document.querySelectorAll('.mail-frame').forEach(function (f) { paintMail(f); fitFrame(f); }); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
   // The mail frame grows to fit its mail, so the reader scrolls and the attachments follow the text.
   // Same origin (allow-same-origin) but no scripts: this only reads the height.
   function fitFrame(frame) {
     var d; try { d = frame.contentDocument; } catch (e) { return; }
     if (!d || !d.documentElement || d.URL === 'about:blank') return; // the empty page before the mail loads
     frame.style.height = '0px'; // shrink first: a frame never reports less than its own height
-    frame.style.height = Math.min(d.documentElement.scrollHeight + 4, 20000) + 'px';
+    frame.style.height = Math.min(d.documentElement.scrollHeight + 2, 20000) + 'px';
   }
   function watchFrame(frame) {
     var d; try { d = frame.contentDocument; } catch (e) { return; }
-    if (!d) return;
+    if (!d || !d.body || d.URL === 'about:blank') return;
+    readMail(d);
+    paintMail(frame);
     fitFrame(frame);
     // Pictures load after the page: loads and errors inside the frame do not bubble, so listen in the capture phase.
     d.addEventListener('load', function () { fitFrame(frame); }, true);

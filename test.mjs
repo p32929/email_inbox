@@ -67,6 +67,9 @@ mail: async () => {
     assert.match(m.body, /Café bold/); assert.equal(m.remote, true);
     assert.match(h, /Café <b>bold/); assert.doesNotMatch(h, /alert\(1\)|onclick/);
     assert.match(csp, /default-src 'none'; img-src 'self' data:;/);
+    assert.doesNotMatch(h.split('<body>')[0], /html\{background/); // no forced white page: dark mode shows through
+    assert.match(h, /data-kind=plain/); assert.match(h, /data-kind=rich\]\[data-dark\]/); assert.doesNotMatch(h, /invert\(/);
+    assert.match(await (await get('/app.js')).text(), /new MutationObserver[\s\S]*attributeFilter: \['class'\]/);
     assert.match((await get(m.htmlUrl + '?images=1')).headers.get('content-security-policy'), /img-src 'self' data: https:/);
   });
   await test('HTML codes in a preview are shown as characters, from HTML and from plain text', async () => {

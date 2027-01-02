@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 2027-01
 
+### Fixed
+
+- Dark mode no longer shows a mail as a white box. A mail without colours of its own looks like a plain text mail, in the app's colours. A designed mail (a newsletter) is shown with dark backgrounds and light text, with its pictures unchanged; in light mode it looks as designed. Switching light or dark changes an open mail at once.
+
 ### Added
 
 - Look at an attached file without downloading it: press its name. Pictures, PDFs, text (also Markdown, CSV, JSON, logs, and the source of HTML and SVG), sound and video open in a window. Other kinds say so and offer the download. Nothing is downloaded unless you press the download button.
