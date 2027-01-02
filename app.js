@@ -145,7 +145,7 @@
   // All mail, Starred and one link per address, with counts. The wide column and the phone menu show the same.
   function drawNav() { var html = sideNav(); document.querySelectorAll('.side-nav').forEach(function (n) { n.innerHTML = html; }); }
   function navItem(on, href, icon, text, count) {
-    return '<li' + (on ? ' class="uk-active"' : '') + '><a class="flex items-center gap-2" href="' + esc(href) + '"' + (on ? ' aria-current="page"' : '') + '>' + icon + '<span class="txt">' + esc(text) + '</span>' + (count === null ? '' : '<span class="text-xs text-muted-foreground">' + count + '</span>') + '</a></li>';
+    return '<li' + (on ? ' class="uk-active"' : '') + '><a class="flex items-center gap-2" href="' + esc(href) + '"' + (on ? ' aria-current="page"' : '') + '>' + icon + '<span class="txt" title="' + esc(text) + '">' + esc(text) + '</span>' + (count === null ? '' : '<span class="text-xs text-muted-foreground">' + count + '</span>') + '</a></li>';
   }
   function sideNav() {
     var s = state;
@@ -153,7 +153,7 @@
       navItem(s.all, '/?all=1', I.mail, 'All mail', ibs.reduce(function (n, i) { return n + i.count; }, 0)) +
       (canSend || s.sent ? navItem(s.sent, '/?sent=1', I.sent, 'Sent', null) : '') +
       '<li class="uk-nav-header mt-4">Addresses</li>' +
-      (ibs.length ? ibs.map(function (i) { return navItem(!s.starred && !s.all && !s.sent && i.to === s.to, '/?to=' + encodeURIComponent(i.to), '', i.to, i.count); }).join('') : '<li class="px-4 text-sm text-muted-foreground">No addresses yet.</li>') + '</ul>';
+      (ibs.length ? ibs.map(function (i) { return navItem(!s.starred && !s.all && !s.sent && i.to === s.to, '/?to=' + encodeURIComponent(i.to), '', i.to, i.count); }).join('') : '<li class="no-addr text-sm text-muted-foreground">No addresses yet.</li>') + '</ul>';
   }
 
   function starBtn(id, on) {
@@ -166,7 +166,7 @@
     var ib = ibs.filter(function (i) { return s.all || i.to === s.to; }), total = starredMode || s.sent ? items.length : ib.reduce(function (n, i) { return n + i.count; }, 0);
     var more = s.sent ? items.length === pages * 200 : items.length < total;
     if (!s.to && !mixed) return '<div class="pane-head border-b border-border"><h2 class="text-lg font-semibold">Inbox</h2></div><div class="empty text-sm text-muted-foreground">No addresses yet. Mail sent to your addresses will show up here.</div>';
-    var head = '<div class="pane-head border-b border-border"><h2 class="text-lg font-semibold">' + esc(starredMode ? 'Starred' : s.sent ? 'Sent' : s.all ? 'All mail' : s.to) + '</h2><span class="flex-none text-xs text-muted-foreground">' + plural(total, 'message') + (s.sent && more ? ' shown' : '') + '</span></div>';
+    var head = '<div class="pane-head border-b border-border"><h2 class="text-lg font-semibold" title="' + esc(s.to) + '">' + esc(starredMode ? 'Starred' : s.sent ? 'Sent' : s.all ? 'All mail' : s.to) + '</h2><span class="flex-none text-xs text-muted-foreground">' + plural(total, 'message') + (s.sent && more ? ' shown' : '') + '</span></div>';
     if (!items.length) return head + '<div class="empty text-sm text-muted-foreground">' + (starredMode ? 'No starred messages yet. Press the star on a message to add it here.' : s.sent ? 'Nothing sent yet. Mail you send from here is kept here.' : s.all ? 'No mail yet.' : 'No messages for ' + esc(s.to) + ' yet.') + '</div>';
     var rows = items.map(function (m) {
       var cur = m.id === openId;
@@ -261,13 +261,13 @@
       '<div class="uk-drop uk-dropdown" data-uk-dropdown="mode: click; pos: bottom-right"><ul class="uk-nav uk-dropdown-nav"><li><a class="uk-drop-close" href="' + u + '/original" target="_blank" rel="noopener">Show original</a></li><li><a class="uk-drop-close" href="' + u + '/eml" download>Download message (.eml)</a></li></ul></div>';
   }
 
-  function replyBtn(mode, label, icon) { return '<button class="uk-btn uk-btn-ghost uk-btn-sm reply-btn" type="button" value="' + mode + '" aria-label="' + label + '"' + tip(label) + '>' + icon + '<span class="ml-2">' + label + '</span></button>'; }
+  function replyBtn(mode, label, icon) { return '<button class="uk-btn uk-btn-ghost uk-btn-sm reply-btn" type="button" value="' + mode + '" aria-label="' + label + '"' + tip(label) + '>' + icon + '<span>' + label + '</span></button>'; }
   function readerHtml(m) {
     var s = state, name = m.name || m.addr, back = here('');
     var frame = m.htmlUrl ? '<iframe class="mail-frame border border-border rounded-md" aria-label="Message" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin" referrerpolicy="no-referrer" src="' + esc(m.htmlUrl + (s.images ? '?images=1' : '')) + '"></iframe>' : '<div class="body">' + esc(m.body || '(empty message)') + '</div>';
     var imgs = m.htmlUrl && m.remote && !s.images ? '<div class="uk-alert img-bar"><span>Images are hidden to protect your privacy.</span><a class="uk-btn uk-btn-secondary uk-btn-sm" href="' + esc(here(m.id, true)) + '">Show images</a></div>' : '';
     return '<article class="reader"><div class="reader-bar bg-background border-b border-border">' +
-      '<a class="uk-btn uk-btn-ghost uk-btn-sm reader-back" href="' + esc(back) + '">' + I.back + '<span class="ml-2">Back</span></a><span class="sp"></span>' +
+      '<a class="uk-btn uk-btn-ghost uk-btn-sm reader-back" href="' + esc(back) + '">' + I.back + '<span>Back</span></a><span class="sp"></span>' +
       (m.reply ? replyBtn('reply', 'Reply', I.reply) + (m.reply.more ? replyBtn('all', 'Reply all', I.replyAll) : '') : '') +
       (m.sent ? '' : starBtn(m.id, m.starred)) +
       '<button class="uk-btn uk-btn-ghost uk-btn-icon uk-btn-sm reader-delete" type="button" aria-label="Delete message"' + tip('Delete message') + '>' + I.trash + '</button>' +

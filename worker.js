@@ -518,30 +518,37 @@ html.dark .i-moon{display:none}
 .login-top{position:absolute;top:13px;right:13px}
 .card-narrow{width:100%;max-width:377px;box-sizing:border-box}
 .app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
-.topbar{grid-row:1;display:flex;align-items:center;gap:8px;padding:8px 13px}
+.topbar{grid-row:1;display:flex;align-items:center;gap:8px;padding:0 2px;height:55px;box-sizing:border-box}
+.menu-head{display:flex;flex:none;align-items:center;gap:8px;height:55px;box-sizing:border-box;margin:-13px -13px 13px;padding:0 13px;border-bottom:1px solid hsl(var(--border))}
+.menu-head>:last-child{margin-right:2px}
 .side{display:none}
 .side,.menu-bar{flex-direction:column;overflow:auto}
 .menu-bar.uk-offcanvas-bar{display:flex;width:233px;padding:13px}
 .side-nav .uk-nav{font-size:14px;--uk-nav-item-padding:8px 13px}
 .side-nav .uk-nav a{min-width:0}
-.txt{flex:1;min-width:0;overflow-wrap:anywhere}
-.logout{margin-top:auto;justify-content:flex-start}
+.txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-nav .uk-nav>li>a,.side-nav .uk-nav-header{margin-inline:0}
+.side-nav .no-addr{padding-inline:13px}
+.logout{margin-top:auto;justify-content:flex-start;padding-inline:12px}
 .list-pane{grid-row:2;min-height:0;display:flex;flex-direction:column}
 .reader-pane{grid-row:2;display:none;min-height:0;overflow:auto}
 .app.is-open .list-pane{display:none}
 .app.is-open .reader-pane{display:block}
 .app.loading .list-pane,.app.loading .reader-pane{opacity:.5;transition:opacity .15s}
 .flash{margin:13px 13px 0}
-.pane-head,.reader-bar,.toolbar{display:flex;align-items:center;gap:8px;padding:8px 13px;min-height:34px}
+.pane-head,.reader-bar,.toolbar{display:flex;flex:none;align-items:center;gap:8px;padding:0 13px;height:55px;box-sizing:border-box}
 .pane-head{justify-content:space-between}
-.pane-head h2{margin:0;min-width:0;overflow-wrap:anywhere}
-.toolbar{flex-wrap:wrap}
+.toolbar{flex-wrap:wrap;height:auto;min-height:55px;padding-block:8px}
+.pane-head h2{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .list-form{flex:1;min-height:0;display:flex;flex-direction:column;margin:0}
 form:not(:has(input:checked)) .sel-bar{display:none}
 .msgs{margin:0;padding:0;list-style:none;overflow:auto;flex:1;min-height:0}
 .mrow{display:flex;align-items:flex-start;gap:8px;padding:13px}
-.mrow:hover,.mrow.current,.att:hover{background:hsl(var(--accent))}
-.mcol{display:flex;flex-direction:column;align-items:center;gap:5px;width:34px;flex:none}
+.mrow:hover,.mrow.current{background:hsl(var(--accent))}
+.mcol{display:flex;flex-direction:column;align-items:center;width:16px;flex:none}
+.mcol input{margin:2px 0}
+.mcol .star{position:relative;width:20px;height:20px;min-height:0;padding:0}
+.mcol .star::after{content:"";position:absolute;inset:-5px}
 .mlink{display:block;min-width:0;flex:1;color:inherit;text-decoration:none}
 .row-top{display:flex;align-items:center;justify-content:space-between;gap:13px}
 .row-right,.clip{display:flex;align-items:center;gap:5px;flex:none}
@@ -550,14 +557,18 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .time,.fdate{flex:none;white-space:nowrap}
 .addr-line,.fmeta,.fname{overflow-wrap:anywhere}
 .empty{padding:55px 21px;text-align:center}
-.empty-reader{height:100%;display:grid;place-items:center;text-align:center}
+.empty-reader{height:calc(100% - 55px);display:grid;place-items:center;text-align:center}
+.reader-pane:has(.empty-reader)::before{content:"";display:block;height:55px;box-sizing:border-box;border-bottom:1px solid hsl(var(--border))}
 .empty-reader .ico{width:34px;height:34px;display:block;margin:0 auto 8px}
 .reader-bar{position:sticky;top:0;z-index:1}
+.reader-back{padding-left:0;margin-left:-1px}
+.more-btn,.att>a{margin-right:-7px}
 .sp{flex:1}
-.reader-inner{padding:21px 21px 55px;box-sizing:border-box}
+.reader-inner{padding:21px 13px 55px;box-sizing:border-box}
 .reader-inner h1{margin:0 0 21px;overflow-wrap:anywhere}
 .from{display:flex;align-items:flex-start;gap:13px;margin-bottom:21px;min-width:0}
 .from-main{flex:1;min-width:0}
+.fline,.from-main>.fmeta,.fdate{line-height:17px}
 .avatar{width:34px;height:34px;flex:none;display:inline-grid;place-items:center}
 .body{max-width:68ch;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.618}
 .mail-frame{display:block;width:100%;height:377px;box-sizing:border-box;background:#fff;color-scheme:light}
@@ -565,13 +576,14 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 .atts{margin-top:34px;padding-top:21px}
 .att-list{margin:8px 0 0;padding:0;list-style:none}
 .att{display:flex;align-items:center;gap:8px}
-.att-open{display:flex;align-items:center;gap:13px;flex:1;min-width:0;padding:8px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.att-open:hover .att-name{text-decoration:underline}
+.att-open{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .att-open .att-name{flex:1}
 .att-size{flex:none;white-space:nowrap}
 .preview-box.uk-modal-dialog{width:987px;max-width:100%}
-.preview .uk-modal-header{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 21px}
+.preview .uk-modal-header{display:flex;align-items:center;gap:8px;padding:8px 10px 8px 21px}
 .preview .uk-modal-header h2{margin:0;flex:1;min-width:0}
-.preview .uk-modal-body{padding:13px;max-height:75vh;max-height:75dvh;overflow:auto;text-align:center}
+.preview .uk-modal-body{padding:13px 21px;max-height:75vh;max-height:75dvh;overflow:auto;text-align:center}
 .preview img,.preview video{display:block;max-width:100%;max-height:calc(75dvh - 26px);margin:0 auto}
 .preview audio{display:block;width:100%}
 .preview iframe{display:block;width:100%;height:calc(75dvh - 26px);border:0}
@@ -580,7 +592,7 @@ form:not(:has(input:checked)) .sel-bar{display:none}
 body:has(.reader-bar .uk-dropdown.uk-open) .uk-tooltip{display:none}
 .compose-box.uk-modal-dialog{width:610px;max-width:100%}
 .compose-box form{display:flex;flex-direction:column;max-height:85vh;max-height:85dvh;margin:0}
-.compose-box .uk-modal-header{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 21px}
+.compose-box .uk-modal-header{display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 21px}
 .compose-box .uk-modal-header h2{margin:0}
 .compose-box .uk-modal-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:13px 21px}
 .compose-box .uk-modal-footer{display:flex;align-items:center;gap:8px;padding:13px 21px}
@@ -598,7 +610,8 @@ body:has(.reader-bar .uk-dropdown.uk-open) .uk-tooltip{display:none}
 .c-files .att-name{flex:1}
 .c-attach input:focus-visible+button{outline:2px solid hsl(var(--ring));outline-offset:2px}
 .confirm-box.uk-modal-dialog{width:377px;max-width:100%}
-@media (max-width:1023px){.reply-btn span{display:none}}
+@media (max-width:1023px){.reply-btn span{display:none}
+.list-pane{border-right:0}}
 @media (max-width:639px){
 .compose.uk-modal{padding:0}
 .compose-box.uk-modal-dialog{width:100%;height:100vh;height:100dvh;margin:0;border:0;border-radius:0}
@@ -615,6 +628,7 @@ body:has(.reader-bar .uk-dropdown.uk-open) .uk-tooltip{display:none}
 .list-pane{grid-column:2;grid-row:1}
 .reader-pane{display:block;grid-column:3;grid-row:1}
 .app.is-open .list-pane{display:flex}
+.reader-bar{padding:0 34px}
 .reader-inner{padding:34px 34px 55px}
 }`;
 // Icons: plain SVG drawn in the current text colour, so nothing extra is loaded.
@@ -680,8 +694,8 @@ const PREVIEW = `<div class="uk-modal preview" data-uk-modal><div class="uk-moda
 <div class="uk-modal-header"><h2 class="uk-modal-title text-base att-name" id="p-title"></h2><a class="uk-btn uk-btn-ghost uk-btn-icon p-get" download aria-label="Download">${I.get}</a><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-modal-close" aria-label="Close preview">${I.x}</button></div>
 <div class="uk-modal-body"></div></div></div>`;
 // The side menu: a column on a wide screen, a Franken offcanvas on a phone. app.js fills .side-nav in both.
-const menu = more => `<div class="flex items-center gap-2 mb-4">${logo}<span class="text-lg font-semibold">Inbox</span><span class="sp"></span>${THEME_BTN}${more}</div>
-${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn flex-none mb-4">${I.pen}<span class="ml-2">Compose</span></button>` : ''}<div class="side-nav mb-4"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span class="ml-2">Log out</span></a>`;
+const menu = more => `<div class="menu-head">${logo}<span class="text-lg font-semibold">Inbox</span><span class="sp"></span>${THEME_BTN}${more}</div>
+${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn flex-none mb-4">${I.pen}<span>Compose</span></button>` : ''}<div class="side-nav mb-4"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span>Log out</span></a>`;
 // The app page is empty; app.js fills it from the JSON API.
 const APP = `<div class="app loading"${CAN_SEND ? ' data-send' : ''}>
 <div class="topbar border-b border-border"><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu" data-uk-toggle="target: #menu">${I.menu}</button><span class="sp font-semibold">Inbox</span>${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon compose-btn" aria-label="Compose" ${tip('Compose')}>${I.pen}</button>` : ''}${THEME_BTN}</div>

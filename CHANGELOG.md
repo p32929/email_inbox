@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Everything lines up: one left edge for checkboxes, "Select all" and titles; the checkbox and star sit on one axis, level with the sender and subject lines; the three column headers are the same height with one bottom line; counts, dates and icons share their right edges, on computer and phone. Long addresses are cut with dots (hover shows the whole one).
 - Attachments are a simple list, one file per line with its size and a download button. The picture cards are gone.
 - An open mail now uses the whole width of the reading pane. Only plain text keeps a shorter line, so it stays easy to read.
 - The "More options" tip no longer stays on screen while its menu is open.
