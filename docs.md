@@ -74,7 +74,7 @@ curl -H "Authorization: Bearer your-key" https://your-inbox.workers.dev/api/send
 - **Receiving:** up to 25 MB per mail, which is about 18 MB of files. The free plan gives a Worker little computing time, so if many mails over about 5 MB arrive at once, some may be refused at first.
 - **Storage:** 500 MB on the free plan. When it is full, new mail is refused until you delete some.
 - **Sending:** plain text only, up to 99 people and 5 MB of files per mail, and no Forward. Brevo refuses some file types, such as `.exe`, and adds a hidden tracking picture to every mail.
-- **Drafts** stay in the browser you typed them in, without their files.
+- **Drafts** stay in the browser you typed them in, with their files.
 - **Free plan per day:** 100,000 requests. A page left open uses about 4,300.
 
 ## Try it on your computer

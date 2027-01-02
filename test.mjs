@@ -189,6 +189,9 @@ access: async () => {
     assert.equal((await get('/', { headers: { authorization: 'Bearer ' + KEY } }).then(r => r.text())).includes('class="side"'), false); // the key is for the API only
     jar = keep;
   });
+  await test('an empty password is asked for again, without using up a try', async () => {
+    for (let i = 0; i < 12; i++) { const r = await login(''); assert.equal(r.status, 401); assert.match(await r.text(), /Enter your password\./); }
+  });
   await test('wrong password, then locked after 10 tries, even with many at once', async () => {
     const codes = (await Promise.all(Array.from({ length: 25 }, () => login('wrong')))).map(r => r.status);
     assert.equal(codes.filter(c => c === 401).length, 10); assert.equal(codes.filter(c => c === 429).length, 15);
@@ -295,7 +298,7 @@ send: async () => {
     await mail('shop@inbox.test', nl(`From: "Doe, Ann" <ann@sender.test>\nTo: Shop <shop@inbox.test>, "Lee, Bo" <bo@third.test>\nCc: cy@third.test, me@inbox.test, not-an-address\nReply-To: Ann Desk <desk@sender.test>\nSubject: Order\nMessage-ID: <m2@sender.test>\nIn-Reply-To: <m1@sender.test>\nReferences: <m0@sender.test>\n <m1@sender.test>\n\nWhere is it?\n`));
     const { id } = await newest('shop@inbox.test');
     await test('no key: receive-only, no Compose, no Reply, nothing can be sent', async () => {
-      assert.doesNotMatch(await (await get('/')).text(), /<button[^>]*compose-btn|<dialog|data-send/);
+      assert.doesNotMatch(await (await get('/')).text(), /<button[^>]*compose-btn|uk-modal compose|data-send/);
       assert.equal((await api('/api/message/' + id)).reply, undefined);
       assert.equal((await post({})).status, 503);
     });

@@ -4,6 +4,14 @@ What changed in email_inbox (before: inbox), newest first. It has no version num
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2027-01
+
+### Changed
+
+- The look is now Franken UI's standard theme and components. The custom colours, custom font and hand-made menus are gone.
+- Nothing from the browser pops up any more. Delete and Discard ask in a Franken window, the compose window, the three-dot menu, the address suggestions and the tooltips are Franken's, and the phone menu is a Franken side panel.
+- There is no "leave this page?" warning. A draft now keeps its attached files too, so leaving the page loses nothing.
+
 ## 2026-12
 
 ### Changed
