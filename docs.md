@@ -30,7 +30,7 @@ curl -H "Authorization: Bearer your-key" https://your-inbox.workers.dev/api/inbo
 | GET | `/api/messages?to=<address>&limit=50&offset=0` | Mail for one address, newest first. Without `to`: all mail. `limit` is at most 200 |
 | GET | `/api/message/<id>` | One mail: names, text, list of files |
 | GET | `/api/message/<id>/original` or `/eml` | The raw mail |
-| GET | `/api/message/<id>/attachment/<n>` | One attached file |
+| GET | `/api/message/<id>/attachment/<n>` | One attached file, as a download. With `?inline=1`, a picture or PDF is shown instead |
 | GET | `/api/starred` | Starred mail (the newest 200) |
 | GET | `/api/sent?limit=50&offset=0` | Mail you sent. `state` is `sent`, `sending` or `unsure` (it may have been sent) |
 | POST | `/api/send` | Send a mail, see below |
@@ -74,7 +74,7 @@ curl -H "Authorization: Bearer your-key" https://your-inbox.workers.dev/api/send
 - **Receiving:** up to 25 MB per mail, which is about 18 MB of files. The free plan gives a Worker little computing time, so if many mails over about 5 MB arrive at once, some may be refused at first.
 - **Storage:** 500 MB on the free plan. When it is full, new mail is refused until you delete some.
 - **Sending:** plain text only, up to 99 people and 5 MB of files per mail, and no Forward. Brevo refuses some file types, such as `.exe`, and adds a hidden tracking picture to every mail.
-- **Drafts** stay in the browser you typed them in, without their files.
+- **Drafts** stay in the browser you typed them in, with their files.
 - **Free plan per day:** 100,000 requests. A page left open uses about 4,300.
 
 ## Try it on your computer
@@ -95,3 +95,4 @@ Type a password in `.dev.vars` first. `node test.mjs` runs the tests; they never
 | `.dev.vars.example` | Tells the Deploy button to ask for the password |
 | `import.mjs` | Imports old mail |
 | `test.mjs` | The tests |
+| `SKILL.md` | Setup steps for AI agents |

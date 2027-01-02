@@ -4,6 +4,27 @@ What changed in email_inbox (before: inbox), newest first. It has no version num
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 2027-01
+
+### Fixed
+
+- Dark mode no longer shows a mail as a white box. A mail without colours of its own looks like a plain text mail, in the app's colours. A designed mail (a newsletter) is shown with dark backgrounds and light text, with its pictures unchanged; in light mode it looks as designed. Switching light or dark changes an open mail at once.
+
+### Added
+
+- `SKILL.md`: setup steps an AI agent can follow from start to finish, with a prompt to copy in the README.
+- Look at an attached file without downloading it: press its name. Pictures, PDFs, text (also Markdown, CSV, JSON, logs, and the source of HTML and SVG), sound and video open in a window. Other kinds say so and offer the download. Nothing is downloaded unless you press the download button.
+
+### Changed
+
+- Everything lines up: one left edge for checkboxes, "Select all" and titles; the checkbox and star sit on one axis, level with the sender and subject lines; the three column headers are the same height with one bottom line; counts, dates and icons share their right edges, on computer and phone. Long addresses are cut with dots (hover shows the whole one).
+- Attachments are a simple list, one file per line with its size and a download button. The picture cards are gone.
+- An open mail now uses the whole width of the reading pane. Only plain text keeps a shorter line, so it stays easy to read.
+- The "More options" tip no longer stays on screen while its menu is open.
+- The look is now Franken UI's standard theme and components. The custom colours, custom font and hand-made menus are gone.
+- Nothing from the browser pops up any more. Delete and Discard ask in a Franken window, the compose window, the three-dot menu, the address suggestions and the tooltips are Franken's, and the phone menu is a Franken side panel.
+- There is no "leave this page?" warning. A draft now keeps its attached files too, so leaving the page loses nothing.
+
 ## 2026-12
 
 ### Changed

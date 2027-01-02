@@ -67,6 +67,9 @@ mail: async () => {
     assert.match(m.body, /Café bold/); assert.equal(m.remote, true);
     assert.match(h, /Café <b>bold/); assert.doesNotMatch(h, /alert\(1\)|onclick/);
     assert.match(csp, /default-src 'none'; img-src 'self' data:;/);
+    assert.doesNotMatch(h.split('<body>')[0], /html\{background/); // no forced white page: dark mode shows through
+    assert.match(h, /data-kind=plain/); assert.match(h, /data-kind=rich\]\[data-dark\]/); assert.doesNotMatch(h, /invert\(/);
+    assert.match(await (await get('/app.js')).text(), /new MutationObserver[\s\S]*attributeFilter: \['class'\]/);
     assert.match((await get(m.htmlUrl + '?images=1')).headers.get('content-security-policy'), /img-src 'self' data: https:/);
   });
   await test('HTML codes in a preview are shown as characters, from HTML and from plain text', async () => {
@@ -102,6 +105,24 @@ mail: async () => {
     await mail('files@inbox.test', withFile('Danger', 'x.svg', 'image/svg+xml', '<svg onload="alert(1)"/>'));
     const s = await get((await newest('files@inbox.test')).attachments[0].url + '?inline=1');
     assert.equal(s.headers.get('content-type'), 'application/octet-stream'); assert.match(s.headers.get('content-disposition'), /^attachment/);
+  });
+  await test('in-page preview: the kind of each file; only pictures and PDFs are ever served inline', async () => {
+    const cases = [['a.pdf', 'application/octet-stream', 'pdf', 'application/pdf', true], ['b.PNG', 'application/octet-stream', 'image', 'image/png', true],
+      ['c.mp3', 'audio/mpeg', 'audio', 'audio/mpeg', false], ['d.mp4', 'application/octet-stream', 'video', 'application/octet-stream', false],
+      ['e.html', 'text/html', 'text', 'application/octet-stream', false], ['f.svg', 'image/svg+xml', 'text', 'application/octet-stream', false],
+      ['g.json', 'application/json', 'text', 'application/octet-stream', false], ['h.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '', 'application/octet-stream', false],
+      ['i.zip', 'application/zip', '', 'application/octet-stream', false]];
+    for (const [name, type, kind, served, inline] of cases) {
+      await mail('view@inbox.test', withFile(name, name, type, '<b onclick=x()>hi</b>'));
+      const [a] = (await newest('view@inbox.test')).attachments;
+      assert.equal(a.kind, kind, name);
+      const r = await get(a.url + '?inline=1');
+      assert.equal(r.headers.get('content-type'), served, name); assert.match(r.headers.get('content-disposition'), inline ? /^inline/ : /^attachment/, name);
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
+      assert.match((await get(a.url)).headers.get('content-disposition'), /^attachment/, name); // the download address
+    }
+    const csp = (await get('/')).headers.get('content-security-policy');
+    assert.match(csp, /media-src blob:;/); assert.match(csp, /frame-src 'self';/); assert.doesNotMatch(csp, /object-src|frame-src[^;]*blob/);
   });
   await test('broken mails are listed and "Show original" works', async () => {
     const bad = ['From: a@sender.test\r\nMessage-ID: <cut@x>\r\nSubject: Cut\r\nContent-Type: multipart/mixed; boundary=zz\r\n\r\n--zz\r\nContent-Type: text/plain\r\n\r\ncut off he',
@@ -188,6 +209,9 @@ access: async () => {
     assert.equal((await get('/api/inboxes', { headers: { authorization: 'Bearer ' + KEY } })).status, 200);
     assert.equal((await get('/', { headers: { authorization: 'Bearer ' + KEY } }).then(r => r.text())).includes('class="side"'), false); // the key is for the API only
     jar = keep;
+  });
+  await test('an empty password is asked for again, without using up a try', async () => {
+    for (let i = 0; i < 12; i++) { const r = await login(''); assert.equal(r.status, 401); assert.match(await r.text(), /Enter your password\./); }
   });
   await test('wrong password, then locked after 10 tries, even with many at once', async () => {
     const codes = (await Promise.all(Array.from({ length: 25 }, () => login('wrong')))).map(r => r.status);
@@ -295,7 +319,7 @@ send: async () => {
     await mail('shop@inbox.test', nl(`From: "Doe, Ann" <ann@sender.test>\nTo: Shop <shop@inbox.test>, "Lee, Bo" <bo@third.test>\nCc: cy@third.test, me@inbox.test, not-an-address\nReply-To: Ann Desk <desk@sender.test>\nSubject: Order\nMessage-ID: <m2@sender.test>\nIn-Reply-To: <m1@sender.test>\nReferences: <m0@sender.test>\n <m1@sender.test>\n\nWhere is it?\n`));
     const { id } = await newest('shop@inbox.test');
     await test('no key: receive-only, no Compose, no Reply, nothing can be sent', async () => {
-      assert.doesNotMatch(await (await get('/')).text(), /<button[^>]*compose-btn|<dialog|data-send/);
+      assert.doesNotMatch(await (await get('/')).text(), /<button[^>]*compose-btn|uk-modal compose|data-send/);
       assert.equal((await api('/api/message/' + id)).reply, undefined);
       assert.equal((await post({})).status, 503);
     });

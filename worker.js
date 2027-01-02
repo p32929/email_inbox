@@ -312,9 +312,21 @@ const loadFrom = async (table, where, ...v) => ready((await rows(`SELECT ${COLS}
 const load = (where, ...v) => loadFrom('messages', where, ...v);
 const tableOf = id => (id.length === 32 ? 'sent' : 'messages'); // the ids of sent mail are longer
 
+// How the reader can show a file inside the page: kind is image, pdf, audio, video, text, or '' (download only).
+// Many mails call everything application/octet-stream, so the name counts then. SVG and HTML are only ever text.
+const BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
+  ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+const TEXT_EXT = /^(txt|text|md|markdown|csv|tsv|json|log|xml|ya?ml|toml|ini|conf|js|mjs|ts|jsx|tsx|css|html?|svg|py|rb|go|rs|java|c|h|cpp|sh|sql|php|swift|kt|diff|patch|ics|vcf)$/;
+const extOf = name => (/\.([A-Za-z0-9]{1,8})$/.exec(name) || [, ''])[1].toLowerCase();
+function viewAs(a) {
+  const ext = extOf(a.name), mime = THUMB.includes(a.type) || /^(application\/pdf$|audio\/|video\/)/.test(a.type) ? a.type : BY_EXT[ext] || '';
+  const kind = THUMB.includes(mime) ? 'image' : mime === 'application/pdf' ? 'pdf' : /^(audio|video)\//.test(mime) ? mime.split('/')[0]
+    : /^text\/|[/+](json|xml)$/.test(a.type) || TEXT_EXT.test(ext) ? 'text' : '';
+  return { kind, mime };
+}
 // The attachments a reader shows: every part that is not the mail body, minus pictures the HTML already shows.
-const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => ({ n: a.n, name: a.name, type: a.type, size: a.size, sizeText: sizeText(a.size), image: a.image,
-  ext: (/\.([A-Za-z0-9]{1,5})$/.exec(a.name) || [, ''])[1].toUpperCase(), url: `/api/message/${m.id}/attachment/${a.n}`,
+const attachmentsOf = m => (m.meta?.atts || []).filter(a => !a.hidden).map(a => ({ n: a.n, name: a.name, type: a.type, size: a.size, sizeText: sizeText(a.size), image: a.image, ...viewAs(a),
+  url: `/api/message/${m.id}/attachment/${a.n}`,
   thumb: a.image ? `/api/message/${m.id}/attachment/${a.n}?inline=1` : '' }));
 // Everything a list row shows, ready to print, so the page script never parses mail itself.
 const card = m => { const b = m.meta || basics(m); return { id: m.id, received: m.received, from: m.from, to: m.to, subject: m.subject, date: b.date, raw_size: m.size, starred: m.starred,
@@ -488,165 +500,139 @@ const THEME_HEAD = "try{var t=localStorage.getItem('inbox-theme');if(t?t==='dark
 // Every theme button flips the mode and saves the choice.
 const THEME_TOGGLE = "document.querySelectorAll('.theme-btn').forEach(function(b){b.addEventListener('click',function(){var d=document.documentElement.classList.toggle('dark');try{localStorage.setItem('inbox-theme',d?'dark':'light')}catch(e){}})});";
 const sriHash = s => `'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`;
-const CSP = `default-src 'none'; script-src 'self' https://cdn.jsdelivr.net ${NO_LAYER_HASH} ${sriHash(THEME_HEAD)} ${sriHash(THEME_TOGGLE)}; style-src https://cdn.jsdelivr.net 'unsafe-inline'; font-src https://cdn.jsdelivr.net; img-src 'self' data:; frame-src 'self'; connect-src 'self'; form-action 'self'`;
+const CSP = `default-src 'none'; script-src 'self' https://cdn.jsdelivr.net ${NO_LAYER_HASH} ${sriHash(THEME_HEAD)} ${sriHash(THEME_TOGGLE)}; style-src https://cdn.jsdelivr.net 'unsafe-inline'; img-src 'self' data:; media-src blob:; frame-src 'self'; connect-src 'self'; form-action 'self'`;
 
 const send = (code, body, type = 'text/html; charset=utf-8', extra = {}) => new Response(body, { status: code, headers: { 'Content-Type': type, 'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP, ...extra } });
 const json = (code, o) => send(code, JSON.stringify(o), 'application/json; charset=utf-8');
 
 const FUI = 'https://cdn.jsdelivr.net/npm/franken-ui@2.1.0/dist'; // Franken UI from its official CDN
-const FONT = 'https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5/index.css'; // Inter, a free font, from the same CDN
-const CSS = `:root{--uk-global-font-family-sans:"Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
---background:210 20% 98%;--card:0 0% 100%;--muted:220 14% 96%;--muted-foreground:220 9% 42%;--border:220 13% 91%;--input:220 13% 88%}
-html.dark{color-scheme:dark;--background:225 6% 7%;--card:225 5% 10%;--muted:225 5% 16%;--muted-foreground:225 6% 62%;--border:225 4% 19%;--input:225 4% 27%;
---foreground:0 0% 93%;--card-foreground:0 0% 93%;--popover:225 5% 12%;--popover-foreground:0 0% 93%;--secondary:225 5% 16%;--secondary-foreground:0 0% 93%;--accent:225 5% 18%;--accent-foreground:0 0% 93%;--primary:217 91% 62%;--ring:217 91% 62%}
-html{color-scheme:light}
-body{margin:0;font-family:var(--uk-global-font-family-sans);-webkit-font-smoothing:antialiased;background:hsl(var(--background));color:hsl(var(--foreground))}
-.menu-check{display:none}
+// Colours, buttons, fields, menus and windows are Franken UI's own (theme "zinc", its default). This is layout only.
+// Sizes are Fibonacci steps (golden ratio): 5 8 13 21 34 55 89 144 233 377 610.
+const CSS = `body{margin:0;-webkit-font-smoothing:antialiased}
 .ico{width:18px;height:18px;flex:none}
 .i-sun{display:none}
 html.dark .i-sun{display:block}
 html.dark .i-moon{display:none}
-.center{position:relative;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;box-sizing:border-box}
-.login-top{position:absolute;top:12px;right:12px}
-.card-narrow{width:100%;max-width:380px;box-sizing:border-box}
-.login-title{margin:14px 0 4px;font-size:22px;font-weight:650;letter-spacing:-.01em}
-.login-label{display:block;margin-top:20px}
-.logo{width:28px;height:28px;border-radius:8px;background:hsl(var(--primary));color:hsl(var(--primary-foreground));display:grid;place-items:center;flex:none}
-.logo .ico{width:16px;height:16px}
-.logo-lg{width:44px;height:44px;border-radius:12px;margin-bottom:10px}
-.logo-lg .ico{width:22px;height:22px}
-.actions{display:flex;flex-wrap:wrap;gap:8px}
+.center{position:relative;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:21px;box-sizing:border-box}
+.login-top{position:absolute;top:13px;right:13px}
+.card-narrow{width:100%;max-width:377px;box-sizing:border-box}
 .app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
-.topbar{grid-row:1;display:flex;align-items:center;gap:8px;padding:8px 12px;background:hsl(var(--card));border-bottom:1px solid hsl(var(--border))}
-.topbar .title{flex:1;font-size:16px;font-weight:650}
-.side{position:fixed;top:0;bottom:0;left:0;z-index:20;width:280px;max-width:85%;box-sizing:border-box;display:flex;flex-direction:column;padding:14px 12px;overflow:auto;background:hsl(var(--background));border-right:1px solid hsl(var(--border));transform:translateX(-105%);visibility:hidden;transition:transform .2s ease,visibility .2s}
-#menu:checked~.app .side{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0 / .25)}
-.scrim{display:none;position:fixed;inset:0;z-index:15;background:rgb(0 0 0 / .4)}
-#menu:checked~.scrim{display:block}
-.theme-btn{display:inline-flex}
-.side .theme-btn{display:none}
-.brand{display:flex;align-items:center;gap:10px;padding:4px 6px 12px;font-size:17px;font-weight:700;letter-spacing:-.01em}
-.brand .sp{flex:1}
-.side-label{padding:18px 10px 6px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:hsl(var(--muted-foreground))}
-.side .uk-nav{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px}
-.side .uk-nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:inherit;text-decoration:none;font-size:14px;min-width:0}
-.side .uk-nav a:hover{background:hsl(var(--muted))}
-.side .uk-nav li.uk-active a{background:hsl(var(--primary) / .12);color:hsl(var(--primary));font-weight:600}
-.side .txt{flex:1;min-width:0;overflow-wrap:anywhere}
-.logout{margin-top:auto;justify-content:flex-start}
-.list-pane{grid-row:2;min-height:0;display:flex;flex-direction:column;background:hsl(var(--card))}
-.reader-pane{grid-row:2;display:none;min-height:0;overflow:auto;background:hsl(var(--card))}
+.topbar{grid-row:1;display:flex;align-items:center;gap:8px;padding:0 2px;height:55px;box-sizing:border-box}
+.menu-head{display:flex;flex:none;align-items:center;gap:8px;height:55px;box-sizing:border-box;margin:-13px -13px 13px;padding:0 13px;border-bottom:1px solid hsl(var(--border))}
+.menu-head>:last-child{margin-right:2px}
+.side{display:none}
+.side,.menu-bar{flex-direction:column;overflow:auto}
+.menu-bar.uk-offcanvas-bar{display:flex;width:233px;padding:13px}
+.side-nav .uk-nav{font-size:14px;--uk-nav-item-padding:8px 13px}
+.side-nav .uk-nav a{min-width:0}
+.txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-nav .uk-nav>li>a,.side-nav .uk-nav-header{margin-inline:0}
+.side-nav .no-addr{padding-inline:13px}
+.logout{margin-top:auto;justify-content:flex-start;padding-inline:12px}
+.list-pane{grid-row:2;min-height:0;display:flex;flex-direction:column}
+.reader-pane{grid-row:2;display:none;min-height:0;overflow:auto}
 .app.is-open .list-pane{display:none}
 .app.is-open .reader-pane{display:block}
 .app.loading .list-pane,.app.loading .reader-pane{opacity:.5;transition:opacity .15s}
-.flash{margin:12px 16px 0}
-.flash .uk-text-meta{color:inherit}
-.pane-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 16px 12px;border-bottom:1px solid hsl(var(--border))}
-.pane-head h2{margin:0;font-size:18px;font-weight:650;letter-spacing:-.01em;min-width:0;overflow-wrap:anywhere}
-.pane-head .uk-text-meta{flex:none;white-space:nowrap}
+.flash{margin:13px 13px 0}
+.pane-head,.reader-bar,.toolbar{display:flex;flex:none;align-items:center;gap:8px;padding:0 13px;height:55px;box-sizing:border-box}
+.pane-head{justify-content:space-between}
+.toolbar{flex-wrap:wrap;height:auto;min-height:55px;padding-block:8px}
+.pane-head h2{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .list-form{flex:1;min-height:0;display:flex;flex-direction:column;margin:0}
-.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 16px;border-bottom:1px solid hsl(var(--border))}
-.check-all{display:flex;align-items:center;gap:8px;font-size:13px;color:hsl(var(--muted-foreground))}
-.sel-bar{display:flex;gap:8px}
 form:not(:has(input:checked)) .sel-bar{display:none}
-.delete-all{margin-left:auto}
-.msgs{margin:0;padding:0;overflow:auto;flex:1;min-height:0}
-.mrow{position:relative;display:flex;align-items:flex-start;gap:8px;padding:12px 16px 12px 12px;border-bottom:1px solid hsl(var(--border))}
-.mrow:hover{background:hsl(var(--muted))}
-.mrow.current{background:hsl(var(--primary) / .1)}
-.mrow.current::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:hsl(var(--primary))}
-.mcol{display:flex;flex-direction:column;align-items:center;gap:4px;width:32px;flex:none}
+.msgs{margin:0;padding:0;list-style:none;overflow:auto;flex:1;min-height:0}
+.mrow{display:flex;align-items:flex-start;gap:8px;padding:13px}
+.mrow:hover,.mrow.current{background:hsl(var(--accent))}
+.mcol{display:flex;flex-direction:column;align-items:center;width:16px;flex:none}
+.mcol input{margin:2px 0}
+.mcol .star{position:relative;width:20px;height:20px;min-height:0;padding:0}
+.mcol .star::after{content:"";position:absolute;inset:-5px}
 .mlink{display:block;min-width:0;flex:1;color:inherit;text-decoration:none}
-.row-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.sender{min-width:0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.time{flex:none;font-size:12px;color:hsl(var(--muted-foreground));white-space:nowrap}
-.subj{margin-top:2px;font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.prev{margin-top:1px;font-size:13px;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.addr-line{margin-top:2px;font-size:12px;color:hsl(var(--muted-foreground));overflow-wrap:anywhere}
-.star{color:hsl(var(--muted-foreground))}
-.star.on{color:#f59e0b}
-.empty{padding:48px 24px;text-align:center;font-size:14px;color:hsl(var(--muted-foreground))}
-.empty-reader{height:100%;display:grid;place-items:center;text-align:center;font-size:15px;color:hsl(var(--muted-foreground))}
-.empty-reader .ico{width:32px;height:32px;display:block;margin:0 auto 8px}
-.reader-bar{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:6px;padding:8px 12px;background:hsl(var(--card));border-bottom:1px solid hsl(var(--border))}
-.reader-bar .sp{flex:1}
-.reader-bar form{display:flex;margin:0}
-.reader-back{display:inline-flex}
-.reader-inner{max-width:760px;margin:0 auto;padding:20px 20px 56px;box-sizing:border-box}
-.reader-inner h1{margin:0 0 20px;font-size:24px;line-height:1.3;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}
-.from{display:flex;align-items:flex-start;gap:12px;margin-bottom:22px;min-width:0}
+.row-top{display:flex;align-items:center;justify-content:space-between;gap:13px}
+.row-right,.clip{display:flex;align-items:center;gap:5px;flex:none}
+.clip .ico{width:13px;height:13px}
+.sender,.subj,.prev,.att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.time,.fdate{flex:none;white-space:nowrap}
+.addr-line,.fmeta,.fname{overflow-wrap:anywhere}
+.empty{padding:55px 21px;text-align:center}
+.empty-reader{height:calc(100% - 55px);display:grid;place-items:center;text-align:center}
+.reader-pane:has(.empty-reader)::before{content:"";display:block;height:55px;box-sizing:border-box;border-bottom:1px solid hsl(var(--border))}
+.empty-reader .ico{width:34px;height:34px;display:block;margin:0 auto 8px}
+.reader-bar{position:sticky;top:0;z-index:1}
+.reader-back{padding-left:0;margin-left:-1px}
+.more-btn,.att>a{margin-right:-7px}
+.sp{flex:1}
+.reader-inner{padding:21px 13px 55px;box-sizing:border-box}
+.reader-inner h1{margin:0 0 21px;overflow-wrap:anywhere}
+.from{display:flex;align-items:flex-start;gap:13px;margin-bottom:21px;min-width:0}
 .from-main{flex:1;min-width:0}
-.fline{font-size:15px;line-height:1.4;overflow-wrap:anywhere}
-.fline .fname{font-weight:600}
-.fdate{flex:none;padding-top:2px;font-size:12px;color:hsl(var(--muted-foreground));white-space:nowrap}
-.more-menu{inset:auto;top:52px;right:12px;margin:0;min-width:220px;padding:4px;border:1px solid hsl(var(--border));border-radius:10px;background:hsl(var(--popover));color:hsl(var(--popover-foreground));box-shadow:0 12px 32px rgb(0 0 0 / .18)}
-.more-item{display:block;padding:8px 12px;border-radius:6px;font-size:14px;color:inherit;text-decoration:none;white-space:nowrap}
-.more-item:hover{background:hsl(var(--muted))}
-.from>div{min-width:0}
-.avatar{width:40px;height:40px;color:#fff;font-size:16px;font-weight:600;flex:none}
-.fname{font-size:15px;font-weight:600;overflow-wrap:anywhere}
-.fmeta{font-size:13px;color:hsl(var(--muted-foreground));overflow-wrap:anywhere}
-.body{max-width:68ch;white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;line-height:1.7}
-.mail-frame{display:block;width:100%;height:360px;border:1px solid hsl(var(--border));border-radius:10px;background:#fff;color-scheme:light}
-.img-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 14px;padding:10px 12px;border-radius:8px;background:hsl(var(--muted));font-size:13px;color:hsl(var(--muted-foreground))}
-.atts{margin-top:28px;padding-top:16px;border-top:1px solid hsl(var(--border))}
-.atts-head{display:flex;align-items:center;gap:6px;margin-bottom:12px;font-size:13px;font-weight:600;color:hsl(var(--muted-foreground))}
-.att-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px}
-.att{display:flex;align-items:center;gap:10px;max-width:100%;min-width:0;padding:8px 14px 8px 8px;border:1px solid hsl(var(--border));border-radius:10px;color:inherit;text-decoration:none}
-.att:hover{background:hsl(var(--muted))}
-.att-ico{position:relative;display:grid;place-items:center;width:36px;height:40px;flex:none;border-radius:6px;background:hsl(var(--muted));color:hsl(var(--muted-foreground))}
-.att-ico .ico{width:20px;height:20px}
-.att-ext{position:absolute;left:0;right:0;bottom:3px;text-align:center;font-size:9px;font-weight:700;letter-spacing:.03em;line-height:1}
-.att-txt{display:flex;flex-direction:column;min-width:0}
-.att-name{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
-.att-size{font-size:12px;color:hsl(var(--muted-foreground))}
-.att-img{flex-direction:column;align-items:stretch;gap:4px;width:200px;padding:6px}
-.att-img .att-name{max-width:none;padding:0 4px}
-.att-img .att-size{padding:0 4px 2px}
-.att-thumb{display:grid;place-items:center;height:120px;overflow:hidden;border-radius:6px;background:hsl(var(--muted))}
-.att-thumb img{width:100%;height:100%;object-fit:cover}
-.row-right{display:flex;align-items:center;gap:6px;flex:none}
-.clip{display:inline-flex;align-items:center;gap:2px;font-size:12px;color:hsl(var(--muted-foreground))}
-.clip .ico{width:14px;height:14px}
-.side>.compose-btn{margin:0 0 12px;flex:none}
-.state{flex:none;font-size:12px;font-weight:600;color:hsl(var(--destructive))}
-html.dark .state{color:#fca5a5}
-.compose{width:680px;max-width:100vw;height:fit-content;max-height:92dvh;margin:auto;padding:0;border:1px solid hsl(var(--border));border-radius:14px;overflow:hidden;background:hsl(var(--card));color:hsl(var(--card-foreground));box-shadow:0 24px 64px rgb(0 0 0 / .3)}
-.compose::backdrop{background:rgb(0 0 0 / .45)}
-.compose form{display:flex;flex-direction:column;max-height:92dvh;margin:0}
-.compose-head{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 16px;border-bottom:1px solid hsl(var(--border))}
-.compose-head h2{margin:0;font-size:16px;font-weight:650}
-.compose-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px 16px}
+.fline,.from-main>.fmeta,.fdate{line-height:17px}
+.avatar{width:34px;height:34px;flex:none;display:inline-grid;place-items:center}
+.body{max-width:68ch;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.618}
+.mail-frame{display:block;width:100%;height:377px;box-sizing:border-box;border:0;color-scheme:light;visibility:hidden}
+.mail-frame.read{visibility:visible}
+.mail-frame.rich{background:#fff;border:1px solid hsl(var(--border));border-radius:8px}
+html.dark .mail-frame.rich{background:#111113}
+.img-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 13px;margin-bottom:13px}
+.atts{margin-top:34px;padding-top:21px}
+.att-list{margin:8px 0 0;padding:0;list-style:none}
+.att{display:flex;align-items:center;gap:8px}
+.att-open:hover .att-name{text-decoration:underline}
+.att-open{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.att-open .att-name{flex:1}
+.att-size{flex:none;white-space:nowrap}
+.preview-box.uk-modal-dialog{width:987px;max-width:100%}
+.preview .uk-modal-header{display:flex;align-items:center;gap:8px;padding:8px 10px 8px 21px}
+.preview .uk-modal-header h2{margin:0;flex:1;min-width:0}
+.preview .uk-modal-body{padding:13px 21px;max-height:75vh;max-height:75dvh;overflow:auto;text-align:center}
+.preview img,.preview video{display:block;max-width:100%;max-height:calc(75dvh - 26px);margin:0 auto}
+.preview audio{display:block;width:100%}
+.preview iframe{display:block;width:100%;height:calc(75dvh - 26px);border:0}
+.preview pre{margin:0;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.618}
+.preview p{margin:0;padding:21px}
+body:has(.reader-bar .uk-dropdown.uk-open) .uk-tooltip{display:none}
+.compose-box.uk-modal-dialog{width:610px;max-width:100%}
+.compose-box form{display:flex;flex-direction:column;max-height:85vh;max-height:85dvh;margin:0}
+.compose-box .uk-modal-header{display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 21px}
+.compose-box .uk-modal-header h2{margin:0}
+.compose-box .uk-modal-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:13px 21px}
+.compose-box .uk-modal-footer{display:flex;align-items:center;gap:8px;padding:13px 21px}
 .cf{display:flex;align-items:center;gap:8px}
 .cf[hidden],.c-note[hidden]{display:none}
-.cf label{width:76px;flex:none;font-size:13px;color:hsl(var(--muted-foreground))}
-.cf input{flex:1;min-width:0}
-.compose textarea{flex:1 0 auto;min-height:220px;resize:vertical;line-height:1.6}
-.c-note{margin:0;padding:10px 12px;font-size:14px;overflow-wrap:anywhere}
-.c-files{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;font-size:13px}
-.c-files li{display:flex;align-items:center;gap:8px;padding-left:10px;border-radius:8px;background:hsl(var(--muted))}
-.c-files .att-name{flex:1;max-width:none;min-width:0}
-.compose-foot{display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid hsl(var(--border))}
-.compose-foot .sp{flex:1}
-.c-attach{position:relative;cursor:pointer}
-.c-attach input{position:absolute;inset:0;opacity:0;width:100%;font-size:0;cursor:pointer}
-.c-attach:focus-within{outline:2px solid hsl(var(--ring));outline-offset:2px}
-@media (max-width:1023px){.reply-btn span{display:none}}
+.cf label{width:89px;flex:none}
+.cf input{flex:1;min-width:0;width:100%}
+.cf-box{position:relative;flex:1;min-width:0;display:flex}
+.c-drop{max-height:233px;overflow:auto;box-sizing:border-box;width:100%}
+.c-drop a{overflow-wrap:anywhere}
+.compose textarea{flex:1 0 auto;height:233px;min-height:144px;resize:vertical;line-height:1.618}
+.c-note{margin:0;overflow-wrap:anywhere}
+.c-files{display:flex;flex-direction:column;gap:5px;margin:0;padding:0;list-style:none}
+.c-files li{display:flex;align-items:center;gap:8px;padding-left:13px}
+.c-files .att-name{flex:1}
+.c-attach input:focus-visible+button{outline:2px solid hsl(var(--ring));outline-offset:2px}
+.confirm-box.uk-modal-dialog{width:377px;max-width:100%}
+@media (max-width:1023px){.reply-btn span{display:none}
+.list-pane{border-right:0}}
 @media (max-width:639px){
-.compose{width:100vw;height:100dvh;max-height:none;border:0;border-radius:0}
-.compose form{height:100%;max-height:none}
+.compose.uk-modal{padding:0}
+.compose-box.uk-modal-dialog{width:100%;height:100vh;height:100dvh;margin:0;border:0;border-radius:0}
+.compose-box form{height:100%;max-height:none}
 .compose input,.compose textarea{font-size:16px}
+.preview.uk-modal{padding:0}
+.preview-box.uk-modal-dialog{width:100%;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
+.preview .uk-modal-body{flex:1;min-height:0;max-height:none}
 }
 @media (min-width:1024px){
-.app{grid-template-columns:248px minmax(300px,380px) minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-.topbar,.scrim,.close-btn,.reader-back{display:none}
-.side{position:static;transform:none;visibility:visible;width:auto;max-width:none;box-shadow:none;grid-column:1;grid-row:1;min-height:0}
-.side .theme-btn{display:inline-flex}
-.list-pane{grid-column:2;grid-row:1;border-right:1px solid hsl(var(--border))}
+.app{grid-template-columns:233px 377px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.topbar,.reader-back{display:none}
+.side{display:flex;grid-column:1;grid-row:1;min-height:0;padding:13px}
+.list-pane{grid-column:2;grid-row:1}
 .reader-pane{display:block;grid-column:3;grid-row:1}
 .app.is-open .list-pane{display:flex}
-.reader-inner{padding:32px 40px 64px}
+.reader-bar{padding:0 34px}
+.reader-inner{padding:34px 34px 55px}
 }`;
 // Icons: plain SVG drawn in the current text colour, so nothing extra is loaded.
 const ico = (d, cls = '', fill = 'none') => `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -654,54 +640,72 @@ const I = {
   mail: ico('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
   menu: ico('<path d="M4 6h16M4 12h16M4 18h16"/>'),
   x: ico('<path d="M18 6 6 18M6 6l12 12"/>'),
+  get: ico('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>'),
   pen: ico('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   out: ico('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>'),
   sun: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 'i-sun'),
   moon: ico('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>', 'i-moon'),
 };
-const THEME_BTN = `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon theme-btn" aria-label="Switch light or dark mode" title="Switch light or dark mode">${I.sun}${I.moon}</button>`;
-const page = (title, body, script = '') => `<!doctype html><html lang="en" class="uk-theme-blue"><head><meta charset="utf-8">
+// Franken UI's tooltip. For text written here only; app.js has its own helper that escapes mail text.
+const tip = t => `data-uk-tooltip="title: ${t}"`;
+const THEME_BTN = `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon theme-btn" aria-label="Switch light or dark mode" ${tip('Light or dark')}>${I.sun}${I.moon}</button>`;
+const page = (title, body, script = '') => `<!doctype html><html lang="en" class="uk-theme-zinc"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${esc(title)}</title>
 <script>${THEME_HEAD}</script>
-<link rel="stylesheet" href="${FONT}">
 <link rel="stylesheet" href="${FUI}/css/core.min.css"><link rel="stylesheet" href="${FUI}/css/utilities.min.css">
 <script>${NO_LAYER_SCRIPT}</script>
 <style>${CSS}</style><script defer src="${FUI}/js/core.iife.js"></script></head>
 <body class="bg-background text-foreground">${body}<script>${THEME_TOGGLE}</script>${script}</body></html>`;
+const logo = `<span class="uk-avatar uk-avatar-rounded avatar bg-muted">${I.mail}</span>`;
 const loginForm = msg => `<main class="center"><div class="login-top">${THEME_BTN}</div>
-<form class="uk-card uk-card-default uk-card-body card-narrow" method="post" action="/login">
-<span class="logo logo-lg">${I.mail}</span>
-<h1 class="login-title">Sign in to Inbox</h1><p class="uk-text-meta m-0">Enter your password to read your mail.</p>
+<form class="uk-card uk-card-body card-narrow" method="post" action="/login">
+${logo}
+<h1 class="uk-card-title mt-4">Sign in to Inbox</h1><p class="text-sm text-muted-foreground m-0">Enter your password to read your mail.</p>
 ${msg ? `<div class="uk-alert uk-alert-destructive mt-4" role="alert"><p class="m-0">${esc(msg)}</p></div>` : ''}
-<label class="uk-form-label login-label" for="p">Password</label>
-<input class="uk-input w-full mt-2" id="p" type="password" name="password" autocomplete="current-password" autofocus required>
+<label class="uk-form-label block mt-4" for="p">Password</label>
+<input class="uk-input w-full mt-2" id="p" type="password" name="password" autocomplete="current-password" autofocus aria-required="true">
 <button class="uk-btn uk-btn-primary w-full mt-4" type="submit">Log in</button></form></main>`;
-const SETUP = `<main class="center"><div class="login-top">${THEME_BTN}</div><div class="uk-card uk-card-default uk-card-body card-narrow"><span class="logo logo-lg">${I.mail}</span>
-<h1 class="login-title">Set STARTUP_PASSWORD</h1><p class="m-0 mt-4">This inbox is locked until it has a password. New mail is still being saved.</p>
+const SETUP = `<main class="center"><div class="login-top">${THEME_BTN}</div><div class="uk-card uk-card-body card-narrow">${logo}
+<h1 class="uk-card-title mt-4">Set STARTUP_PASSWORD</h1><p class="m-0 mt-4">This inbox is locked until it has a password. New mail is still being saved.</p>
 <p class="m-0 mt-4">In the Cloudflare dashboard, open <b>Workers &amp; Pages</b>, then this Worker, then <b>Settings</b>. Under <b>Variables and Secrets</b>, add a <b>Secret</b> named <code>STARTUP_PASSWORD</code>, type the password you want as its value, and press <b>Deploy</b>.</p>
-<p class="uk-text-meta m-0 mt-4">Then reload this page.</p></div></main>`;
-// The window to write a mail in; app.js opens and fills it.
-const field = (name, label, attrs = '', more = '') => `<div class="cf"${/^b?cc$/.test(name) ? ' hidden' : ''}><label for="c-${name}">${label}</label><input class="uk-input" id="c-${name}" name="${name}" autocomplete="off" ${attrs}>${more}</div>`;
-const COMPOSE = `<dialog class="compose" aria-labelledby="c-title"><form method="dialog" novalidate>
-<div class="compose-head"><h2 id="c-title">New message</h2><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon c-close" aria-label="Close and keep the draft" title="Close and keep the draft">${I.x}</button></div>
-<div class="compose-body"><div class="uk-alert c-note" tabindex="-1" hidden></div>
-${field('from', 'From', 'list="c-known" inputmode="email" autocapitalize="off" spellcheck="false" required')}<datalist id="c-known"></datalist>
+<p class="text-sm text-muted-foreground m-0 mt-4">Then reload this page.</p></div></main>`;
+// The window to write a mail in; app.js opens and fills it. The checks are the server's, shown inside the window.
+const MAILS = 'inputmode="email" autocapitalize="off" spellcheck="false"';
+const field = (name, label, attrs = '', more = '', input = `<input class="uk-input" id="c-${name}" name="${name}" autocomplete="off" ${attrs}>`) =>
+  `<div class="cf"${/^b?cc$/.test(name) ? ' hidden' : ''}><label class="uk-form-label" for="c-${name}">${label}</label>${input}${more}</div>`;
+// From: a text field with a Franken dropdown of the addresses this inbox knows.
+const FROM = `<div class="cf-box"><input class="uk-input" id="c-from" name="from" autocomplete="off" ${MAILS} role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="c-known" aria-required="true">
+<div class="uk-drop uk-dropdown c-drop"><ul class="uk-nav uk-dropdown-nav" id="c-known" role="listbox" aria-label="Your addresses"></ul></div></div>`;
+const COMPOSE = `<div class="uk-modal compose" data-uk-modal="bg-close: false"><div class="uk-modal-dialog uk-margin-auto-vertical compose-box" aria-labelledby="c-title"><form novalidate>
+<div class="uk-modal-header"><h2 class="uk-modal-title" id="c-title">New message</h2><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon c-close" aria-label="Close and keep the draft" ${tip('Close and keep the draft')}>${I.x}</button></div>
+<div class="uk-modal-body"><div class="uk-alert c-note" tabindex="-1" hidden></div>
+${field('from', 'From', '', '', FROM)}
 ${field('name', 'Your name', 'placeholder="Optional" maxlength="70"')}
-${field('to', 'To', 'inputmode="email" autocapitalize="off" spellcheck="false" required', '<button type="button" class="uk-btn uk-btn-ghost uk-btn-sm c-more">Cc, Bcc</button>')}
-${field('cc', 'Cc', 'inputmode="email" autocapitalize="off" spellcheck="false"')}${field('bcc', 'Bcc', 'inputmode="email" autocapitalize="off" spellcheck="false"')}
-${field('subject', 'Subject', 'maxlength="500" required')}
-<textarea class="uk-textarea" name="text" aria-label="Message" rows="12"></textarea><ul class="c-files"></ul></div>
-<div class="compose-foot"><button type="submit" class="uk-btn uk-btn-primary c-send">Send</button>
-<label class="uk-btn uk-btn-secondary c-attach">Attach files<input type="file" multiple></label><span class="sp"></span>
-<button type="button" class="uk-btn uk-btn-ghost c-discard">Discard</button></div></form></dialog>`;
+${field('to', 'To', MAILS + ' aria-required="true"', '<button type="button" class="uk-btn uk-btn-ghost uk-btn-sm c-more">Cc, Bcc</button>')}
+${field('cc', 'Cc', MAILS)}${field('bcc', 'Bcc', MAILS)}
+${field('subject', 'Subject', 'maxlength="500" aria-required="true"')}
+<textarea class="uk-textarea" name="text" aria-label="Message" rows="8"></textarea><ul class="c-files"></ul></div>
+<div class="uk-modal-footer"><button type="submit" class="uk-btn uk-btn-primary c-send">Send</button>
+<div class="c-attach" data-uk-form-custom><input type="file" multiple aria-label="Attach files"><button type="button" class="uk-btn uk-btn-secondary" tabindex="-1">Attach files</button></div><span class="sp"></span>
+<button type="button" class="uk-btn uk-btn-ghost c-discard">Discard</button></div></form></div></div>`;
+// One window for every "are you sure?".
+const CONFIRM = `<div class="uk-modal confirm" data-uk-modal="stack: true"><div class="uk-modal-dialog uk-margin-auto-vertical confirm-box" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+<div class="uk-modal-header"><h2 class="uk-modal-title m-0" id="confirm-title"></h2></div><div class="uk-modal-body"><p class="m-0" id="confirm-text"></p></div>
+<div class="uk-modal-footer flex justify-end gap-2"><button type="button" class="uk-btn uk-btn-default uk-modal-close confirm-no">Cancel</button><button type="button" class="uk-btn uk-btn-destructive confirm-yes"></button></div></div></div>`;
+// One window to look at an attached file; app.js fills it.
+const PREVIEW = `<div class="uk-modal preview" data-uk-modal><div class="uk-modal-dialog uk-margin-auto-vertical preview-box" aria-labelledby="p-title">
+<div class="uk-modal-header"><h2 class="uk-modal-title text-base att-name" id="p-title"></h2><a class="uk-btn uk-btn-ghost uk-btn-icon p-get" download aria-label="Download">${I.get}</a><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-modal-close" aria-label="Close preview">${I.x}</button></div>
+<div class="uk-modal-body"></div></div></div>`;
+// The side menu: a column on a wide screen, a Franken offcanvas on a phone. app.js fills .side-nav in both.
+const menu = more => `<div class="menu-head">${logo}<span class="text-lg font-semibold">Inbox</span><span class="sp"></span>${THEME_BTN}${more}</div>
+${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn flex-none mb-4">${I.pen}<span>Compose</span></button>` : ''}<div class="side-nav mb-4"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span>Log out</span></a>`;
 // The app page is empty; app.js fills it from the JSON API.
-const APP = `<input id="menu" class="menu-check" type="checkbox"><label for="menu" class="scrim"></label>
-<div class="app loading"${CAN_SEND ? ' data-send' : ''}>
-<div class="topbar"><label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu">${I.menu}</label><span class="title">Inbox</span>${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon compose-btn" aria-label="Compose" title="Compose">${I.pen}</button>` : ''}${THEME_BTN}</div>
-<aside class="side">
-<div class="brand"><span class="logo">${I.mail}</span><span>Inbox</span><span class="sp"></span>${THEME_BTN}<label for="menu" class="uk-btn uk-btn-ghost uk-btn-icon close-btn" aria-label="Close menu">${I.x}</label></div>
-${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-primary compose-btn">${I.pen}<span>Compose</span></button>` : ''}<div class="side-nav"></div><a class="uk-btn uk-btn-ghost logout" href="/logout">${I.out}<span>Log out</span></a></aside>
-<section class="list-pane"><noscript><div class="empty">Please turn on JavaScript to read your mail.</div></noscript></section><section class="reader-pane"></section></div>${CAN_SEND ? COMPOSE : ''}`;
+const APP = `<div class="app loading"${CAN_SEND ? ' data-send' : ''}>
+<div class="topbar border-b border-border"><button type="button" class="uk-btn uk-btn-ghost uk-btn-icon" aria-label="Open menu" data-uk-toggle="target: #menu">${I.menu}</button><span class="sp font-semibold">Inbox</span>${CAN_SEND ? `<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon compose-btn" aria-label="Compose" ${tip('Compose')}>${I.pen}</button>` : ''}${THEME_BTN}</div>
+<aside class="side">${menu('')}</aside>
+<section class="list-pane border-r border-border"><noscript><div class="empty">Please turn on JavaScript to read your mail.</div></noscript></section><section class="reader-pane"></section></div>
+<div class="uk-offcanvas" id="menu" data-uk-offcanvas="overlay: true"><div class="uk-offcanvas-bar menu-bar">${menu(`<button type="button" class="uk-btn uk-btn-ghost uk-btn-icon uk-offcanvas-close" aria-label="Close menu">${I.x}</button>`)}</div></div>
+${CAN_SEND ? COMPOSE : ''}${PREVIEW}${CONFIRM}`;
 
 // ---- Sign-in. The cookie is signed with a random key from D1 plus the password, so a new password signs everyone out.
 let cookieKey;
@@ -718,6 +722,7 @@ const cookie = (v, age) => ({ Location: '/', 'Set-Cookie': `s=${v}; Path=/; Http
 
 async function login(req) {
   const pw = new URLSearchParams(await readBody(req, 4096)).get('password') || '', now = Date.now(), since = now - 600000;
+  if (!pw.trim()) return send(401, page('Login', loginForm('Enter your password.'))); // not counted as a try
   const ip = (req.headers.get('cf-connecting-ip') || '').split(':').slice(0, 4).join(':'); // IPv6: the whole /64 network counts as one
   // Wrong tries are counted in D1, so the limit holds across all copies of the Worker. Counting and adding is one statement,
   // so many tries at once cannot slip past. 10 per address, and 100 in total, in 10 minutes. A refused try writes nothing.
@@ -807,8 +812,10 @@ async function apiGet(p, q) {
   if (n) {
     const a = x.atts[+n];
     if (!a) throw new Bad(404, 'no such attachment');
-    const inline = a.image && q.get('inline') === '1', type = SAFE.test(a.type) ? a.type : 'application/octet-stream'; // anything else is sent as bytes, never as a page
-    return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name) });
+    const v = viewAs(a), inline = q.get('inline') === '1' && (v.kind === 'image' || v.kind === 'pdf'); // only these two are ever shown by their own address
+    const type = inline ? v.mime : SAFE.test(a.type) ? a.type : 'application/octet-stream'; // anything else is sent as bytes, never as a page
+    return send(200, stream(id, a.s, a.e, a.enc), type, { 'Content-Disposition': disposition(inline ? 'inline' : 'attachment', a.name),
+      ...(inline && { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" }) });
   }
   const body = tidy(x.text ? await bodyText(src, x.text) : x.html ? htmlText(await bodyText(src, x.html)) : '');
   const h = m.state || CAN_SEND ? await headersOf(id, m.size) : {};
@@ -822,6 +829,18 @@ function disposition(kind, name) {
   const ascii = n.replace(/[^\x20-\x7e]|["';]/g, '_');
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(n).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
 }
+// app.js marks the loaded mail: "plain" (no colours of its own) takes the app's colours; "rich" (designed) keeps its
+// own on white. In dark mode app.js's darker backgrounds and lighter texts apply; pictures are never touched.
+const FRAME_THEME = `html[data-kind=plain] body{padding:0;color:var(--fg);font-family:var(--font);font-size:var(--size);line-height:1.618}
+html[data-kind=plain] body,html[data-kind=plain] body *{background-color:transparent!important}
+html[data-kind=plain] [data-n]{color:var(--fg)!important}
+html[data-kind=rich]{background:#fff}
+html[data-kind=rich][data-dark]{background:#111113}
+html[data-dark] [data-f]{color:var(--f)!important}
+html[data-kind=rich][data-dark] [data-b]{background-color:var(--b)!important}
+html[data-kind=rich][data-dark] [data-g]{background-image:var(--g)!important}
+html[data-kind=rich][data-dark] [data-l]{border-color:var(--l)!important}
+html[data-kind=plain] body a[href],html[data-kind=plain] body a[href] *{color:var(--link)!important}`;
 // The mail's HTML, cleaned for the sandboxed frame: no scripts, frames, forms or on* handlers; cid: pictures point at their attachment.
 function mailDoc(html, atts, id) {
   const h = html
@@ -834,7 +853,8 @@ function mailDoc(html, atts, id) {
       return pre + (a ? `/api/message/${id}/attachment/${a.n}?inline=1` : 'about:blank');
     });
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank">
-<style>html{background:#fff}body{margin:0;padding:16px;font:15px/1.5 system-ui,-apple-system,sans-serif;color:#111;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${h}</body></html>`;
+<style>body{margin:0;padding:16px;font:15px/1.5 system-ui,-apple-system,sans-serif;color:#111;overflow-wrap:anywhere}img{max-width:100%;height:auto}
+${FRAME_THEME}</style></head><body>${h}</body></html>`;
 }
 
 async function handle(req) {
